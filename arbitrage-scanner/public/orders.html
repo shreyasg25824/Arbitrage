@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Orders — Arbitrage Scanner</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0b0f14; --surface: #141a22; --surface2: #1c2330; --border: #21262d;
+      --text: #e6edf3; --muted: #8b949e; --green: #3fb950; --red: #f85149;
+      --yellow: #d29922;
+      --kalshi-bg: #00d4aa; --kalshi-text: #0b0f14;
+      --poly-bg: #8b5cf6;   --poly-text: #ffffff;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 14px; min-height: 100vh; padding-bottom: 40px;
+    }
+
+    /* ── Navigation ──────────────────────────────────────────────────────── */
+    .top-nav {
+      display: flex; gap: 24px; padding: 14px 24px;
+      border-bottom: 1px solid #1f2630; background: var(--bg); align-items: center;
+    }
+    .nav-link { color: var(--muted); text-decoration: none; font-weight: 500; font-size: 14px; padding-bottom: 2px; }
+    .nav-link.active { color: var(--text); border-bottom: 2px solid var(--green); padding-bottom: 10px; }
+    .pill { background: #21262d; color: var(--text); padding: 2px 8px; border-radius: 10px; font-size: 12px; margin-left: 6px; }
+
+    header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 18px 24px; }
+    header h1 { font-size: 20px; font-weight: 600; }
+    header p  { color: var(--muted); margin-top: 4px; font-size: 13px; }
+
+    /* ── KPI strip ───────────────────────────────────────────────────────── */
+    .kpi-strip {
+      display: flex; flex-wrap: wrap; gap: 14px;
+      padding: 20px 24px; background: var(--surface2); border-bottom: 1px solid var(--border);
+    }
+    .kpi-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 8px; padding: 14px 20px; min-width: 140px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+    .kpi-value { font-size: 22px; font-weight: 700; font-family: var(--mono); color: var(--text); margin-top: 4px; }
+    .kpi-value.green  { color: var(--green); }
+    .kpi-value.yellow { color: var(--yellow); }
+    .kpi-value.red    { color: var(--red); }
+
+    /* ── Filter bar ──────────────────────────────────────────────────────── */
+    .filter-bar {
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+      padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--surface2);
+      position: sticky; top: 0; z-index: 10;
+    }
+    .filter-bar select, .filter-bar input {
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 7px 10px;
+      font-size: 13px; outline: none; transition: border-color .15s;
+    }
+    .filter-bar select { cursor: pointer; }
+    .filter-bar select:focus, .filter-bar input:focus { border-color: #58a6ff; }
+    #search-filter { width: 220px; }
+    .btn-export {
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 7px 14px;
+      font-size: 13px; cursor: pointer; transition: background .15s; margin-left: auto;
+    }
+    .btn-export:hover { background: var(--border); }
+
+    /* ── Main content ────────────────────────────────────────────────────── */
+    .content { padding: 20px 24px; }
+
+    .empty-state { text-align: center; padding: 80px 20px; color: var(--muted); }
+    .empty-state p { font-size: 15px; max-width: 460px; margin: 0 auto; line-height: 1.7; }
+    .empty-state a { color: #58a6ff; }
+
+    /* ── Table ───────────────────────────────────────────────────────────── */
+    .table-wrap { overflow-x: auto; border-radius: 8px; border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; min-width: 1300px; }
+
+    thead th {
+      background: var(--surface); padding: 10px 12px; text-align: left;
+      font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase;
+      letter-spacing: .4px; white-space: nowrap; border-bottom: 1px solid var(--border);
+      cursor: pointer; user-select: none;
+    }
+    thead th:hover { color: var(--text); }
+    thead th::after { content: ' ⇅'; opacity: .3; }
+    thead th.sort-asc::after  { content: ' ▲'; opacity: 1; }
+    thead th.sort-desc::after { content: ' ▼'; opacity: 1; }
+
+    tbody tr.order-row { border-bottom: 1px solid var(--border); transition: background .1s; }
+    tbody tr.order-row:hover { background: rgba(88,166,255,.05); }
+    tbody tr.order-row:nth-child(4n+3) { background: rgba(255,255,255,.015); }
+
+    td { padding: 10px 12px; vertical-align: middle; }
+
+    /* ── Drawer ──────────────────────────────────────────────────────────── */
+    tr.drawer-row td {
+      padding: 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface2);
+    }
+    .drawer-content {
+      padding: 16px 20px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .drawer-section { display: flex; flex-direction: column; gap: 4px; }
+    .drawer-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+    .drawer-value { font-size: 13px; }
+    .notes-area {
+      width: 100%; background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 8px 10px;
+      font-size: 13px; font-family: inherit; resize: vertical; min-height: 60px;
+      outline: none; transition: border-color .15s; margin-top: 6px;
+    }
+    .notes-area:focus { border-color: #58a6ff; }
+    .drawer-links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+
+    /* ── Inline controls ─────────────────────────────────────────────────── */
+    .status-select {
+      background: var(--surface2); border: 1px solid var(--border);
+      color: var(--text); border-radius: 5px; padding: 4px 8px;
+      font-size: 12px; cursor: pointer; outline: none;
+    }
+    .status-pending   { color: var(--yellow); }
+    .status-won       { color: var(--green);  }
+    .status-lost      { color: var(--red);    }
+    .status-cancelled { color: var(--muted);  }
+
+    .actual-profit-input {
+      background: transparent; border: 1px solid transparent;
+      color: var(--text); border-radius: 5px; padding: 4px 6px;
+      font-size: 13px; font-family: var(--mono); width: 90px;
+      outline: none; transition: border-color .15s;
+      text-align: right;
+    }
+    .actual-profit-input:hover, .actual-profit-input:focus {
+      border-color: var(--border); background: var(--surface);
+    }
+
+    /* ── Chips / misc ────────────────────────────────────────────────────── */
+    .chip { display: inline-block; border-radius: 4px; padding: 2px 7px; font-size: 11px; font-weight: 600; }
+    .chip-kalshi     { background: var(--kalshi-bg); color: var(--kalshi-text); }
+    .chip-polymarket { background: var(--poly-bg);   color: var(--poly-text); }
+
+    .mono { font-family: var(--mono); text-align: right; }
+
+    .link-btn {
+      display: inline-block; background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 5px; padding: 3px 9px; font-size: 12px; color: var(--text);
+      text-decoration: none; white-space: nowrap; transition: background .15s;
+    }
+    .link-btn:hover { background: var(--border); }
+
+    .action-btn {
+      background: transparent; border: 1px solid var(--border);
+      color: var(--muted); border-radius: 5px; padding: 4px 10px;
+      font-size: 12px; cursor: pointer; transition: all .15s; white-space: nowrap;
+    }
+    .action-btn:hover { background: var(--border); color: var(--text); }
+    .action-btn.danger:hover { border-color: var(--red); color: var(--red); }
+
+    /* ── Toast ───────────────────────────────────────────────────────────── */
+    .toast {
+      position: fixed; top: 20px; right: 20px; padding: 12px 16px;
+      border-radius: 8px; background: #161b22; color: var(--text);
+      box-shadow: 0 4px 16px rgba(0,0,0,.4); z-index: 1000; font-size: 13px;
+      max-width: 320px; transition: opacity .3s;
+    }
+    .toast.success { border-left: 3px solid var(--green); }
+    .toast.error   { border-left: 3px solid var(--red); }
+
+    /* ── Modal ───────────────────────────────────────────────────────────── */
+    .modal-overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,.6);
+      display: flex; align-items: center; justify-content: center; z-index: 500;
+    }
+    .modal-box {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 28px 32px; max-width: 380px; width: 90%;
+    }
+    .modal-box h3 { font-size: 16px; margin-bottom: 10px; }
+    .modal-box p  { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+    .modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+    .btn-primary { background: var(--green); color: #0b0f14; border: none; border-radius: 6px; padding: 8px 18px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .btn-danger  { background: var(--red);   color: #fff;    border: none; border-radius: 6px; padding: 8px 18px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .btn-cancel  { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 18px; font-size: 13px; cursor: pointer; }
+
+    @media (max-width: 800px) {
+      .kpi-strip { padding: 12px; }
+      .filter-bar { padding: 10px 12px; }
+      .content { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+
+<nav class="top-nav">
+  <a href="/" class="nav-link">Scanner</a>
+  <a href="/candidates.html" class="nav-link">Needs Review</a>
+  <a href="/orders.html" class="nav-link active">My Orders <span class="pill" id="nav-pill">0</span></a>
+</nav>
+
+<header>
+  <h1>My Orders</h1>
+  <p>Track logged arbitrage opportunities and update their outcomes.</p>
+</header>
+
+<div class="kpi-strip" id="kpi-strip">
+  <div class="kpi-card"><div class="kpi-label">Pending</div><div class="kpi-value yellow" id="kpi-pending">0</div></div>
+  <div class="kpi-card"><div class="kpi-label">Won</div><div class="kpi-value green" id="kpi-won">0</div></div>
+  <div class="kpi-card"><div class="kpi-label">Lost</div><div class="kpi-value red" id="kpi-lost">0</div></div>
+  <div class="kpi-card"><div class="kpi-label">Cancelled</div><div class="kpi-value" id="kpi-cancelled">0</div></div>
+  <div class="kpi-card"><div class="kpi-label">Expected profit</div><div class="kpi-value green" id="kpi-exp-profit">$0.0000</div></div>
+  <div class="kpi-card"><div class="kpi-label">Actual profit</div><div class="kpi-value green" id="kpi-act-profit">$0.0000</div></div>
+  <div class="kpi-card"><div class="kpi-label">Win rate</div><div class="kpi-value" id="kpi-winrate">0.0%</div></div>
+  <div class="kpi-card"><div class="kpi-label">Capital deployed</div><div class="kpi-value" id="kpi-capital">$0.00</div></div>
+</div>
+
+<div class="filter-bar">
+  <select id="status-filter">
+    <option value="">All statuses</option>
+    <option value="pending">Pending</option>
+    <option value="won">Won</option>
+    <option value="lost">Lost</option>
+    <option value="cancelled">Cancelled</option>
+  </select>
+  <input type="text" id="search-filter" placeholder="Search by event title…" />
+  <select id="date-filter">
+    <option value="all">All time</option>
+    <option value="7">Last 7 days</option>
+    <option value="30">Last 30 days</option>
+  </select>
+  <button class="btn-export" onclick="exportCsv()">Export CSV</button>
+</div>
+
+<div class="content">
+  <div id="table-container"></div>
+  <div id="empty-state" class="empty-state" style="display:none;">
+    <p>No orders logged yet.<br>
+       <a href="/">Click any row on the Scanner</a> to log an opportunity.</p>
+  </div>
+</div>
+
+<!-- Delete confirm modal -->
+<div class="modal-overlay" id="delete-modal" style="display:none;" onclick="closeModal()">
+  <div class="modal-box" onclick="event.stopPropagation()">
+    <h3>Delete this order?</h3>
+    <p>This permanently removes it from your log. This cannot be undone.</p>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal()">Cancel</button>
+      <button class="btn-danger" onclick="confirmDelete()">Delete</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ── State ─────────────────────────────────────────────────────────────────
+  let allOrders      = [];
+  let sortCol        = 'logged_at';
+  let sortDir        = 'desc';
+  let pendingDeleteId = null;
+
+  // ── Boot ──────────────────────────────────────────────────────────────────
+  async function init() {
+    await Promise.all([loadOrders(), loadSummary()]);
+    // Attach filter listeners
+    document.getElementById('status-filter').addEventListener('change', refreshView);
+    document.getElementById('search-filter').addEventListener('input',  refreshView);
+    document.getElementById('date-filter').addEventListener('change',   refreshView);
+  }
+
+  async function loadOrders() {
+    try {
+      const res  = await fetch('/api/orders');
+      allOrders  = await res.json();
+      refreshView();
+    } catch (err) {
+      document.getElementById('table-container').innerHTML =
+        `<p style="color:var(--red);padding:20px">Failed to load orders: ${esc(err.message)}</p>`;
+    }
+  }
+
+  async function loadSummary() {
+    try {
+      const res   = await fetch('/api/orders/summary');
+      const stats = await res.json();
+      renderKpis(stats);
+    } catch {}
+  }
+
+  function renderKpis(s) {
+    const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    set('kpi-pending',    s.pending   ?? 0);
+    set('kpi-won',        s.won       ?? 0);
+    set('kpi-lost',       s.lost      ?? 0);
+    set('kpi-cancelled',  s.cancelled ?? 0);
+    set('kpi-exp-profit', `$${(s.total_expected_profit ?? 0).toFixed(4)}`);
+    set('kpi-act-profit', `$${(s.total_actual_profit   ?? 0).toFixed(4)}`);
+    set('kpi-winrate',    `${(s.win_rate_pct ?? 0).toFixed(1)}%`);
+    set('kpi-capital',    `$${(s.total_bankroll_deployed ?? 0).toFixed(2)}`);
+    set('nav-pill',       s.pending ?? 0);
+  }
+
+  // ── Filter + render ───────────────────────────────────────────────────────
+  function getFiltered() {
+    const status  = document.getElementById('status-filter').value;
+    const search  = document.getElementById('search-filter').value.toLowerCase();
+    const days    = document.getElementById('date-filter').value;
+    const cutoff  = days === 'all' ? null : Date.now() - parseInt(days) * 86400000;
+
+    return allOrders
+      .filter(o => {
+        if (status && o.status !== status) return false;
+        if (search && !o.event_title?.toLowerCase().includes(search)) return false;
+        if (cutoff && new Date(o.logged_at).getTime() < cutoff) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        let av = a[sortCol], bv = b[sortCol];
+        if (av == null) av = '';
+        if (bv == null) bv = '';
+        if (typeof av === 'number') return sortDir === 'asc' ? av - bv : bv - av;
+        return sortDir === 'asc' ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
+      });
+  }
+
+  function refreshView() {
+    const rows = getFiltered();
+    const empty = document.getElementById('empty-state');
+    const container = document.getElementById('table-container');
+
+    if (allOrders.length === 0) {
+      container.innerHTML = '';
+      empty.style.display = 'block';
+      return;
+    }
+    empty.style.display = 'none';
+    renderTable(rows);
+  }
+
+  function renderTable(rows) {
+    const cols = [
+      { key: 'logged_at',       label: 'Logged' },
+      { key: 'event_title',     label: 'Event' },
+      { key: 'buy_yes_venue',   label: 'YES leg' },
+      { key: 'buy_no_venue',    label: 'NO leg' },
+      { key: 'bankroll',        label: 'Bankroll' },
+      { key: 'stake_yes',       label: 'Stakes' },
+      { key: 'expected_profit', label: 'Expected profit' },
+      { key: 'status',          label: 'Status' },
+      { key: 'actual_profit',   label: 'Actual profit' },
+      { key: 'resolution_time', label: 'Resolves' },
+      { key: '_actions',        label: 'Actions' },
+    ];
+
+    let html = `<div class="table-wrap"><table><thead><tr>`;
+    for (const col of cols) {
+      const sortable = col.key !== '_actions';
+      let cls = '';
+      if (sortCol === col.key) cls = sortDir === 'asc' ? 'sort-asc' : 'sort-desc';
+      html += `<th ${sortable ? `data-col="${col.key}"` : ''} class="${cls}">${col.label}</th>`;
+    }
+    html += `</tr></thead><tbody>`;
+
+    if (!rows.length) {
+      html += `<tr><td colspan="${cols.length}" style="text-align:center;padding:40px;color:var(--muted);">No orders match the current filters.</td></tr>`;
+    } else {
+      for (const o of rows) {
+        html += orderRow(o) + drawerRow(o);
+      }
+    }
+
+    html += `</tbody></table></div>`;
+    document.getElementById('table-container').innerHTML = html;
+
+    // Sort header listeners
+    document.querySelectorAll('thead th[data-col]').forEach(th => {
+      th.addEventListener('click', () => {
+        const col = th.dataset.col;
+        if (sortCol === col) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+        else { sortCol = col; sortDir = col === 'logged_at' || col === 'expected_profit' ? 'desc' : 'asc'; }
+        refreshView();
+      });
+    });
+  }
+
+  function orderRow(o) {
+    const fmtMoney = n => n != null ? `$${Number(n).toFixed(4)}` : '—';
+    return `
+    <tr class="order-row" id="row-${o.id}">
+      <td>
+        <span title="${esc(o.logged_at)}" style="font-size:13px;">${relativeTime(o.logged_at)}</span>
+      </td>
+      <td>
+        <div style="font-weight:500;">${esc(o.event_title)}</div>
+        ${o.outcome_label ? `<div style="font-size:12px;color:var(--muted);">${esc(o.outcome_label)}</div>` : ''}
+      </td>
+      <td>
+        ${venueChip(o.buy_yes_venue)}
+        <div style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-top:3px;">$${Number(o.yes_ask).toFixed(4)}</div>
+      </td>
+      <td>
+        ${venueChip(o.buy_no_venue)}
+        <div style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-top:3px;">$${Number(o.no_ask).toFixed(4)}</div>
+      </td>
+      <td class="mono">${fmtMoney(o.bankroll)}</td>
+      <td>
+        <div class="mono" style="font-size:12px;">$${Number(o.stake_yes).toFixed(2)} → YES</div>
+        <div class="mono" style="font-size:12px;">$${Number(o.stake_no).toFixed(2)} → NO</div>
+      </td>
+      <td>
+        <div class="mono" style="color:var(--green);">${fmtMoney(o.expected_profit)}</div>
+        <div style="font-size:11px;color:var(--muted);">(+${Number(o.expected_roi_pct).toFixed(3)}%)</div>
+      </td>
+      <td>
+        <select class="status-select status-${o.status}" onchange="updateStatus(${o.id}, this.value)">
+          <option value="pending"   ${o.status==='pending'   ?'selected':''}>Pending</option>
+          <option value="won"       ${o.status==='won'       ?'selected':''}>Won</option>
+          <option value="lost"      ${o.status==='lost'      ?'selected':''}>Lost</option>
+          <option value="cancelled" ${o.status==='cancelled' ?'selected':''}>Cancelled</option>
+        </select>
+      </td>
+      <td>
+        <input type="number" step="0.0001" class="actual-profit-input"
+          value="${o.actual_profit ?? ''}" placeholder="—"
+          onblur="saveActualProfit(${o.id}, this.value, ${o.actual_profit ?? 'null'})" />
+      </td>
+      <td style="font-size:12px;white-space:nowrap;">${o.resolution_time ? fmtDate(o.resolution_time) : '—'}</td>
+      <td style="white-space:nowrap;">
+        <button class="action-btn" onclick="toggleDrawer(${o.id})">Details</button>
+        <button class="action-btn danger" onclick="openModal(${o.id})" style="margin-left:4px;">Delete</button>
+      </td>
+    </tr>`;
+  }
+
+  function drawerRow(o) {
+    const links = [
+      o.kalshi_event_ticker   ? `<a class="link-btn" href="https://kalshi.com/markets/${encodeURIComponent(o.kalshi_event_ticker)}" target="_blank">Kalshi ↗</a>` : '',
+      o.polymarket_event_slug ? `<a class="link-btn" href="https://polymarket.com/event/${encodeURIComponent(o.polymarket_event_slug)}" target="_blank">Polymarket ↗</a>` : '',
+    ].filter(Boolean).join('');
+
+    return `
+    <tr class="drawer-row" id="drawer-${o.id}" style="display:none;">
+      <td colspan="11">
+        <div class="drawer-content">
+          <div class="drawer-section">
+            <div class="drawer-label">YES leg</div>
+            <div class="drawer-value">${venueChip(o.buy_yes_venue)} ask $${Number(o.yes_ask).toFixed(4)}</div>
+          </div>
+          <div class="drawer-section">
+            <div class="drawer-label">NO leg</div>
+            <div class="drawer-value">${venueChip(o.buy_no_venue)} ask $${Number(o.no_ask).toFixed(4)}</div>
+          </div>
+          <div class="drawer-section">
+            <div class="drawer-label">Sum of asks</div>
+            <div class="drawer-value" style="font-family:var(--mono);">$${Number(o.sum_asks).toFixed(4)}</div>
+          </div>
+          <div class="drawer-section">
+            <div class="drawer-label">Expected payout</div>
+            <div class="drawer-value" style="font-family:var(--mono);">$${Number(o.expected_payout).toFixed(4)}</div>
+          </div>
+          <div class="drawer-section">
+            <div class="drawer-label">Logged at</div>
+            <div class="drawer-value">${esc(o.logged_at)}</div>
+          </div>
+          ${o.resolved_at ? `<div class="drawer-section"><div class="drawer-label">Resolved at</div><div class="drawer-value">${esc(o.resolved_at)}</div></div>` : ''}
+          <div class="drawer-section" style="grid-column:1/-1;">
+            <div class="drawer-label">Notes</div>
+            <textarea class="notes-area" placeholder="Add notes…"
+              onblur="saveNotes(${o.id}, this.value, ${JSON.stringify(o.notes ?? '')})">${esc(o.notes ?? '')}</textarea>
+          </div>
+          ${links ? `<div class="drawer-section" style="grid-column:1/-1;"><div class="drawer-label">Links</div><div class="drawer-links">${links}</div></div>` : ''}
+        </div>
+      </td>
+    </tr>`;
+  }
+
+  // ── Mutations ─────────────────────────────────────────────────────────────
+  async function patchOrder(id, patch) {
+    const res  = await fetch(`/api/orders/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) { const e = await res.json(); throw new Error(e.error ?? 'Patch failed'); }
+    return res.json();
+  }
+
+  async function updateStatus(id, status) {
+    try {
+      const patch = { status };
+      if (['won', 'lost'].includes(status)) patch.resolved_at = new Date().toISOString();
+      const order = await patchOrder(id, patch);
+      const idx = allOrders.findIndex(o => o.id === id);
+      if (idx >= 0) allOrders[idx] = order;
+      const sel = document.querySelector(`#row-${id} .status-select`);
+      if (sel) { sel.className = `status-select status-${status}`; }
+      loadSummary();
+    } catch (err) { showToast(err.message, 'error'); }
+  }
+
+  async function saveActualProfit(id, value, prev) {
+    const num = value === '' ? null : parseFloat(value);
+    if (num === prev) return;
+    try {
+      const order = await patchOrder(id, { actual_profit: num });
+      const idx = allOrders.findIndex(o => o.id === id);
+      if (idx >= 0) allOrders[idx] = order;
+      loadSummary();
+    } catch (err) { showToast(err.message, 'error'); }
+  }
+
+  async function saveNotes(id, notes, prev) {
+    if (notes === prev) return;
+    try {
+      const order = await patchOrder(id, { notes: notes || null });
+      const idx = allOrders.findIndex(o => o.id === id);
+      if (idx >= 0) allOrders[idx] = order;
+    } catch (err) { showToast(err.message, 'error'); }
+  }
+
+  // ── Delete ────────────────────────────────────────────────────────────────
+  function openModal(id) {
+    pendingDeleteId = id;
+    document.getElementById('delete-modal').style.display = 'flex';
+  }
+
+  function closeModal() {
+    pendingDeleteId = null;
+    document.getElementById('delete-modal').style.display = 'none';
+  }
+
+  async function confirmDelete() {
+    if (!pendingDeleteId) return;
+    const id = pendingDeleteId;
+    closeModal();
+    try {
+      const res = await fetch(`/api/orders/${id}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 204) throw new Error('Delete failed');
+      allOrders = allOrders.filter(o => o.id !== id);
+      refreshView();
+      loadSummary();
+      showToast('Order deleted', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  }
+
+  // ── Drawer toggle ─────────────────────────────────────────────────────────
+  function toggleDrawer(id) {
+    const dr = document.getElementById(`drawer-${id}`);
+    if (!dr) return;
+    dr.style.display = dr.style.display === 'none' ? '' : 'none';
+  }
+
+  // ── Export CSV ────────────────────────────────────────────────────────────
+  function exportCsv() {
+    const rows = getFiltered();
+    const cols = [
+      'id','logged_at','event_title','outcome_label','outcome_key',
+      'buy_yes_venue','yes_ask','buy_no_venue','no_ask','sum_asks',
+      'bankroll','stake_yes','stake_no','expected_payout','expected_profit','expected_roi_pct',
+      'status','actual_profit','resolved_at','notes','resolution_time',
+      'kalshi_event_ticker','polymarket_event_slug',
+    ];
+    const header = cols.join(',');
+    const body   = rows.map(r =>
+      cols.map(c => {
+        const v = r[c] ?? '';
+        return typeof v === 'string' ? `"${v.replace(/"/g, '""')}"` : v;
+      }).join(',')
+    );
+    const blob = new Blob([[header, ...body].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href     = url;
+    a.download = `arb-orders-${new Date().toISOString().slice(0,10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  // ── Toast ─────────────────────────────────────────────────────────────────
+  function showToast(msg, type = 'success') {
+    const t = document.createElement('div');
+    t.className   = `toast ${type}`;
+    t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 3000);
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────────────
+  function relativeTime(iso) {
+    const s = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (s < 60)   return `${Math.round(s)}s ago`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400)return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  }
+
+  function fmtDate(iso) {
+    try {
+      return new Date(iso).toLocaleString('en-US', {
+        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+      });
+    } catch { return iso; }
+  }
+
+  function venueChip(venue) {
+    if (!venue) return '';
+    const cls   = venue === 'kalshi' ? 'chip-kalshi' : 'chip-polymarket';
+    const label = venue === 'kalshi' ? 'Kalshi' : 'Polymarket';
+    return `<span class="chip ${cls}">${label}</span>`;
+  }
+
+  function esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  init();
+</script>
+</body>
+</html>

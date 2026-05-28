@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sources - Arbitrage Scanner</title>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    :root{--bg:#0b0f14;--surface:#141a22;--surface2:#1c2330;--border:#21262d;--text:#e6edf3;--muted:#8b949e;--green:#3fb950;--red:#f85149;--amber:#d29922;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+    body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;min-height:100vh}
+    .top-nav{display:flex;gap:24px;padding:14px 24px;border-bottom:1px solid #1f2630;background:var(--bg);align-items:center}
+    .nav-link{color:var(--muted);text-decoration:none;font-weight:500;font-size:14px;padding-bottom:2px}.nav-link.active{color:var(--text);border-bottom:2px solid var(--green);padding-bottom:10px}
+    header{padding:22px 24px 12px;border-bottom:1px solid var(--border)}h1{font-size:21px}header p{color:var(--muted);margin-top:4px}
+    main{padding:18px 24px 48px}.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.kpi{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}.kpi div:first-child{color:var(--muted);font-size:12px}.kpi strong{display:block;margin-top:8px;font-size:22px;font-family:var(--mono)}
+    section{margin-top:22px}h2{font-size:16px;margin-bottom:10px}.cards{display:grid;gap:10px}.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}.url{color:var(--green);word-break:break-all;font-family:var(--mono);font-size:12px}.snippet{color:#c9d1d9;margin:8px 0;line-height:1.45}.meta{color:var(--muted);font-size:12px}
+    button,select{background:var(--surface2);color:var(--text);border:1px solid #30363d;border-radius:6px;padding:8px 10px;font:inherit;cursor:pointer}button:hover{border-color:var(--green);color:var(--green)}button.danger:hover{border-color:var(--red);color:var(--red)}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+    table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border)}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}th{color:var(--muted);font-size:12px}.mono{font-family:var(--mono);font-size:12px}.muted{color:var(--muted)}
+    details{margin-top:16px}summary{cursor:pointer;color:var(--green);margin-bottom:8px}.drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,100vw);background:var(--surface);border-left:1px solid var(--border);transform:translateX(100%);transition:.18s;z-index:4;overflow:auto;padding:18px}.drawer.open{transform:translateX(0)}.drawer h3{margin-bottom:10px}.close{float:right}.rows{display:grid;gap:8px;margin-top:12px}pre{white-space:pre-wrap;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:10px;color:#c9d1d9;font-family:var(--mono);font-size:12px;line-height:1.5}.empty{color:var(--muted);padding:16px;border:1px dashed var(--border);border-radius:8px}
+    @media(max-width:850px){main{padding:14px}.kpis{grid-template-columns:1fr 1fr}.top-nav{gap:14px;overflow-x:auto}}
+  </style>
+</head>
+<body>
+  <nav class="top-nav">
+    <a href="/" class="nav-link">Scanner</a>
+    <a href="/orders.html" class="nav-link">My Orders</a>
+    <a href="/candidates.html" class="nav-link">Candidates</a>
+    <a href="/sources.html" class="nav-link active">Sources <span id="pending-badge"></span></a>
+  </nav>
+  <header>
+    <h1>Sources</h1>
+    <p>Review discovered Kalshi/Polymarket pages before they can feed the candidates scanner.</p>
+  </header>
+  <main>
+    <div class="kpis">
+      <div class="kpi"><div>Pending review</div><strong id="kpi-pending">0</strong></div>
+      <div class="kpi"><div>Confirmed sources</div><strong id="kpi-confirmed">0</strong></div>
+      <div class="kpi"><div>Total candidates produced this week</div><strong id="kpi-candidates">0</strong></div>
+      <div class="kpi"><div>Brave Search quota used this month</div><strong id="kpi-quota">0 / 2000</strong></div>
+    </div>
+    <button id="discover-now">Run discovery now</button>
+    <span class="muted" id="discovery-note"></span>
+
+    <section>
+      <h2>Pending sources</h2>
+      <div class="cards" id="pending"></div>
+    </section>
+
+    <section>
+      <h2>Confirmed sources</h2>
+      <div id="confirmed"></div>
+    </section>
+
+    <details>
+      <summary>Rejected sources</summary>
+      <div id="rejected"></div>
+    </details>
+  </main>
+  <aside class="drawer" id="drawer">
+    <button class="close" id="close">Close</button>
+    <h3>Preview</h3>
+    <div id="preview"></div>
+  </aside>
+
+  <script>
+    let pending = [], confirmed = [], rejected = [], coverage = [], status = {};
+    boot();
+    document.getElementById('close').onclick = () => document.getElementById('drawer').classList.remove('open');
+    document.getElementById('discover-now').onclick = async () => {
+      const note = document.getElementById('discovery-note');
+      note.textContent = 'Starting discovery...';
+      const res = await fetch('/api/sources/discovery-now', { method: 'POST' });
+      const data = await res.json();
+      note.textContent = res.ok ? `Discovery complete: ${data.newCount || 0} new pending sources.` : data.error;
+      await boot();
+    };
+
+    async function boot() {
+      [pending, confirmed, rejected, coverage, status] = await Promise.all([
+        get('/api/sources?status=pending'),
+        get('/api/sources?status=confirmed'),
+        get('/api/sources?status=rejected'),
+        get('/api/aggregator/coverage'),
+        get('/api/sources/discovery-status'),
+      ]);
+      render();
+    }
+    async function get(url) { const res = await fetch(url); return res.ok ? res.json() : []; }
+    function render() {
+      document.getElementById('kpi-pending').textContent = pending.length;
+      document.getElementById('pending-badge').textContent = pending.length ? `(${pending.length})` : '';
+      document.getElementById('kpi-confirmed').textContent = confirmed.length;
+      document.getElementById('kpi-candidates').textContent = coverage.reduce((sum, r) => sum + (r.candidate_count || 0), 0);
+      const q = status.brave_quota || status.quota || { queries: 0 };
+      document.getElementById('kpi-quota').textContent = `${q.queries || 0} / 2000`;
+      renderPending();
+      renderTable('confirmed', confirmed);
+      renderTable('rejected', rejected);
+    }
+    function renderPending() {
+      const wrap = document.getElementById('pending');
+      if (!pending.length) { wrap.innerHTML = '<div class="empty">No pending sources right now.</div>'; return; }
+      wrap.innerHTML = pending.map(s => `<article class="card">
+        <strong>${esc(s.title || 'Untitled source')}</strong>
+        <div class="url">${esc(s.url)}</div>
+        <p class="snippet">${esc(s.snippet || '')}</p>
+        <div class="meta">Last seen on ${esc(s.discovered_at)}</div>
+        <div class="actions">
+          <button onclick="preview(${s.id})">Preview</button>
+          <select id="cat-${s.id}"><option>politics</option><option>sports</option><option>crypto</option><option selected>other</option></select>
+          <button onclick="confirmSource(${s.id})">Confirm as category</button>
+          <button class="danger" onclick="rejectSource(${s.id})">Reject (and blacklist this origin)</button>
+        </div>
+      </article>`).join('');
+    }
+    function renderTable(id, rows) {
+      const el = document.getElementById(id);
+      if (!rows.length) { el.innerHTML = '<div class="empty">No rows.</div>'; return; }
+      el.innerHTML = `<table><thead><tr><th>Name</th><th>Category</th><th>Parser type</th><th>Last fetched</th><th>Rows</th><th>Last error</th><th>Actions</th></tr></thead><tbody>
+        ${rows.map(s => `<tr>
+          <td><div>${esc(s.title || s.origin)}</div><div class="url">${esc(s.url)}</div></td>
+          <td>${esc(s.category || '')}</td><td class="mono">${esc(s.parser_id || '')}</td><td class="mono">${esc(s.last_fetched_at || '')}</td>
+          <td class="mono">${s.last_row_count ?? ''}</td><td>${esc(s.last_error || '')}</td>
+          <td><button onclick="toggle(${s.id})">${s.disabled ? 'Re-enable' : 'Disable'}</button> <button class="danger" onclick="del(${s.id})">Delete</button></td>
+        </tr>`).join('')}</tbody></table>`;
+    }
+    async function preview(id) {
+      const drawer = document.getElementById('drawer');
+      const out = document.getElementById('preview');
+      drawer.classList.add('open');
+      out.innerHTML = '<p class="muted">Fetching page and running extractor...</p>';
+      const res = await fetch(`/api/sources/${id}/preview`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) { out.innerHTML = `<p class="muted">${esc(data.error)}</p>`; return; }
+      out.innerHTML = `<p class="muted">Estimated LLM cost: $${Number(data.estimated_usd || 0).toFixed(4)}</p>
+        <h3>Proposed rows</h3><pre>${esc(JSON.stringify(data.rows, null, 2))}</pre>
+        <h3>Raw text excerpt</h3><pre>${esc(data.raw_text_excerpt || '')}</pre>`;
+    }
+    async function confirmSource(id) {
+      const category = document.getElementById(`cat-${id}`).value;
+      await fetch(`/api/sources/${id}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ category, parser_id: 'llm-generic' }) });
+      await boot();
+    }
+    async function rejectSource(id) { await fetch(`/api/sources/${id}/reject`, { method: 'POST' }); await boot(); }
+    async function toggle(id) { await fetch(`/api/sources/${id}/toggle`, { method: 'POST' }); await boot(); }
+    async function del(id) { await fetch(`/api/sources/${id}`, { method: 'DELETE' }); await boot(); }
+    function esc(v) { return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  </script>
+</body>
+</html>

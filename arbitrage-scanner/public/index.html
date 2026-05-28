@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kalshi ↔ Polymarket Arbitrage Scanner</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0b0f14;
+      --surface: #141a22;
+      --surface2: #1c2330;
+      --border: #21262d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --red: #f85149;
+      --kalshi-bg: #00d4aa;
+      --kalshi-text: #0b0f14;
+      --poly-bg: #8b5cf6;
+      --poly-text: #ffffff;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      min-height: 100vh;
+    }
+
+    /* ── Navigation ──────────────────────────────────────────────────── */
+    .top-nav {
+      display: flex;
+      gap: 24px;
+      padding: 14px 24px;
+      border-bottom: 1px solid #1f2630;
+      background: var(--bg);
+      align-items: center;
+    }
+
+    .nav-link {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 500;
+      font-size: 14px;
+      padding-bottom: 2px;
+    }
+
+    .nav-link.active {
+      color: var(--text);
+      border-bottom: 2px solid var(--green);
+      padding-bottom: 10px;
+    }
+
+    .pill {
+      background: #21262d;
+      color: var(--text);
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 12px;
+      margin-left: 6px;
+    }
+
+    /* ── Toast ───────────────────────────────────────────────────────── */
+    .toast {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: #161b22;
+      color: var(--text);
+      box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+      z-index: 1000;
+      font-size: 13px;
+      max-width: 320px;
+      transition: opacity 0.3s;
+    }
+
+    .toast.success { border-left: 3px solid var(--green); }
+    .toast.error   { border-left: 3px solid var(--red); }
+
+    /* ── Row flash on successful log ─────────────────────────────────── */
+    @keyframes flash-success { from { background: rgba(63,185,80,0.35); } to { background: transparent; } }
+    tbody tr.flash-success { animation: flash-success 800ms ease-out forwards; }
+
+    /* ── Log button ──────────────────────────────────────────────────── */
+    .log-btn {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 5px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-size: 11px;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+
+    .log-btn:hover { background: var(--border); color: var(--text); border-color: var(--green); }
+    .log-btn.logged { background: rgba(63,185,80,0.1); border-color: var(--green); color: var(--green); }
+
+    /* ── Header ──────────────────────────────────────────────────────── */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 18px 24px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .header-text h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
+    .header-text p  { color: var(--muted); margin-top: 4px; font-size: 13px; }
+
+    .live-status { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
+    .live-dot-row { display: flex; align-items: center; gap: 7px; }
+
+    .live-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #8b949e; flex-shrink: 0; transition: background 0.3s;
+    }
+
+    .live-dot.connected    { background: var(--green); animation: pulse-green  2s infinite; }
+    .live-dot.reconnecting { background: #d29922;      animation: pulse-yellow 1s infinite; }
+
+    @keyframes pulse-green  { 0%,100%{opacity:1} 50%{opacity:.5} }
+    @keyframes pulse-yellow { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+    .live-label, .last-update-age { font-size: 12px; color: var(--muted); }
+
+    .reconnecting-banner {
+      background: rgba(210,153,34,0.15);
+      border: 1px solid #d29922;
+      color: #d29922;
+      padding: 10px 20px;
+      font-size: 13px;
+      display: none;
+    }
+
+    .reconnecting-banner.visible { display: block; }
+
+    /* ── Controls ────────────────────────────────────────────────────── */
+    .controls {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: var(--surface2);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .control-group { display: flex; flex-direction: column; gap: 3px; }
+
+    .control-group label {
+      font-size: 11px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.5px;
+    }
+
+    .control-group input[type="number"] {
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 6px 10px;
+      font-size: 14px; width: 130px; font-family: var(--mono);
+      outline: none; transition: border-color 0.15s;
+    }
+
+    .control-group input[type="number"]:focus { border-color: #58a6ff; }
+
+    button.btn {
+      background: #238636; color: #fff; border: none; border-radius: 6px;
+      padding: 8px 16px; font-size: 13px; font-weight: 500;
+      cursor: pointer; transition: background 0.15s; align-self: flex-end;
+    }
+
+    button.btn:hover  { background: #2ea043; }
+    button.btn:active { background: #196127; }
+
+    .status-text {
+      margin-left: auto; font-size: 12px; color: var(--muted);
+      text-align: right; align-self: flex-end; padding-bottom: 2px; white-space: nowrap;
+    }
+
+    .status-text span { display: block; }
+
+    /* ── Table ───────────────────────────────────────────────────────── */
+    main { padding: 20px 24px; }
+
+    .error-banner {
+      background: rgba(248,81,73,0.15); border: 1px solid #f85149;
+      border-radius: 8px; padding: 14px 18px; margin-bottom: 20px;
+      display: flex; align-items: center; gap: 12px;
+    }
+
+    .error-banner p { flex: 1; color: #f85149; }
+
+    .error-banner button {
+      background: #f85149; color: #fff; border: none;
+      border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 13px;
+    }
+
+    .empty-state { text-align: center; padding: 80px 20px; color: var(--muted); }
+    .empty-state p { font-size: 15px; max-width: 420px; margin: 0 auto; line-height: 1.6; }
+
+    .table-wrap { overflow-x: auto; border-radius: 8px; border: 1px solid var(--border); }
+
+    table { width: 100%; border-collapse: collapse; min-width: 1200px; }
+
+    thead th {
+      background: var(--surface); padding: 10px 14px; text-align: left;
+      font-size: 12px; font-weight: 600; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.4px; white-space: nowrap;
+      border-bottom: 1px solid var(--border); cursor: pointer; user-select: none;
+    }
+
+    thead th:hover { color: var(--text); }
+    thead th .sort-arrow { display: inline-block; margin-left: 5px; opacity: 0.4; }
+    thead th.sort-asc  .sort-arrow::after { content: '▲'; opacity: 1; }
+    thead th.sort-desc .sort-arrow::after { content: '▼'; opacity: 1; }
+    thead th:not(.sort-asc):not(.sort-desc) .sort-arrow::after { content: '⇅'; }
+
+    tbody tr {
+      border-bottom: 1px solid var(--border);
+      transition: background 0.1s;
+      cursor: pointer;
+    }
+
+    tbody tr:nth-child(even) { background: rgba(255,255,255,0.02); }
+    tbody tr:hover { background: rgba(88,166,255,0.06); }
+
+    @keyframes cell-flash {
+      0%   { background: rgba(255,223,100,0.35); }
+      100% { background: transparent; }
+    }
+
+    td { padding: 10px 14px; vertical-align: middle; }
+    td.flashing { animation: cell-flash 600ms ease-out forwards; }
+
+    .event-title { font-weight: 500; }
+    .event-label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .chip {
+      display: inline-block; border-radius: 4px;
+      padding: 3px 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.2px;
+    }
+
+    .chip-kalshi     { background: var(--kalshi-bg); color: var(--kalshi-text); }
+    .chip-polymarket { background: var(--poly-bg);   color: var(--poly-text); }
+
+    .price-below { font-size: 12px; color: var(--muted); margin-top: 3px; font-family: var(--mono); }
+    .mono { font-family: var(--mono); }
+    .profit-cell { color: var(--green); font-family: var(--mono); font-weight: 600; }
+    .profit-cell .roi { font-size: 12px; color: var(--green); opacity: 0.8; }
+
+    .link-btn {
+      display: inline-block; background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 5px; padding: 4px 10px; font-size: 12px; color: var(--text);
+      text-decoration: none; margin-right: 4px; margin-bottom: 2px; white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .link-btn:hover { background: var(--border); border-color: var(--muted); }
+
+    .loading { text-align: center; padding: 60px; color: var(--muted); }
+
+    .footnote { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+    @media (max-width: 800px) {
+      .controls { padding: 10px 12px; }
+      main { padding: 12px; }
+      .status-text { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+
+<nav class="top-nav">
+  <a href="/" class="nav-link active">Scanner</a>
+  <a href="/candidates.html" class="nav-link">Needs Review</a>
+  <a href="/orders.html" class="nav-link">My Orders <span class="pill" id="order-count">0</span></a>
+</nav>
+
+<header>
+  <div class="header-text">
+    <h1>Kalshi ↔ Polymarket Arbitrage Scanner</h1>
+    <p>Risk-free cross-venue opportunities — live via WebSocket. Click any row to log it.</p>
+  </div>
+  <div class="live-status">
+    <div class="live-dot-row">
+      <div class="live-dot" id="liveDot"></div>
+      <span class="live-label" id="liveLabel">Connecting…</span>
+    </div>
+    <div class="last-update-age" id="lastUpdateAge"></div>
+  </div>
+</header>
+
+<div class="reconnecting-banner" id="reconnectBanner">
+  Live feed reconnecting… prices may be stale.
+</div>
+
+<div class="controls">
+  <div class="control-group">
+    <label>Bankroll (USD)</label>
+    <input type="number" id="bankroll" value="100" min="1" step="1" />
+  </div>
+  <div class="control-group">
+    <label>Min profit (¢/contract)</label>
+    <input type="number" id="minNetCents" value="0.5" min="0" step="0.1" />
+  </div>
+  <div class="control-group">
+    <label>Lookback (minutes)</label>
+    <input type="number" id="minutes" value="60" min="1" step="5" />
+  </div>
+  <button class="btn" id="refreshBtn">Refresh now</button>
+  <div class="status-text">
+    <span id="lastUpdated">Last updated: —</span>
+    <span id="oppCount"></span>
+  </div>
+</div>
+
+<main id="main">
+  <div class="loading">Connecting to live feed…</div>
+</main>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+
+  // ── State ─────────────────────────────────────────────────────────────────
+  let rowMap          = new Map();   // rowKey → raw item from server
+  let rowArbData      = new Map();   // rowKey → computed row (r)
+  let sortKey         = 'roi';
+  let sortDir         = 'desc';
+  let maxUpdateTs     = 0;
+  let fallbackInterval  = null;
+  let reconnectAttempts = 0;
+  const FALLBACK_AFTER  = 5;
+  let firstLiveConnected = false;
+
+  // Duplicate-log prevention: tracks "{event_id|title}:{outcome}:{minute}" keys
+  const loggedThisSession = new Set();
+
+  // ── Compute row values ───────────────────────────────────────────────────
+  function computeRow(item, bankroll) {
+    const yesVenue = item.buy_yes_market;
+    const noVenue  = item.buy_no_market;
+
+    const p_yes = item[yesVenue]?.yes_ask ?? item.yes_ask;
+    const p_no  = item[noVenue]?.no_ask  ?? item.no_ask;
+
+    if (p_yes == null || p_no == null) return null;
+
+    const sum     = p_yes + p_no;
+    if (sum >= 1) return null;
+
+    const stakeYes = bankroll * p_yes / sum;
+    const stakeNo  = bankroll * p_no  / sum;
+    const payout   = bankroll / sum;
+    const profit   = payout - bankroll;
+    const roi      = (1 - sum) / sum;
+
+    return { ...item, p_yes, p_no, sum, stakeYes, stakeNo, payout, profit, roi };
+  }
+
+  // ── Render ────────────────────────────────────────────────────────────────
+  function render() {
+    const bankroll = parseFloat($('bankroll').value) || 100;
+    const minCents = parseFloat($('minNetCents').value) || 0;
+    const rawData  = [...rowMap.values()];
+
+    const rows = rawData
+      .map(item => computeRow(item, bankroll))
+      .filter(r => r && (r.net_cents == null || r.net_cents >= minCents));
+
+    // Rebuild rowArbData for click handling
+    rowArbData.clear();
+    rows.forEach(r => {
+      const key = `${r.event_key ?? ''}:${r.outcome_key ?? ''}`;
+      rowArbData.set(key, r);
+    });
+
+    if (rawData.length === 0) {
+      $('main').innerHTML = `<div class="empty-state"><p><strong>No confirmed arbitrage opportunities right now.</strong><br>Check Needs Review for close calls.</p></div>`;
+      return;
+    }
+
+    if (rows.length === 0) {
+      $('main').innerHTML = `<div class="empty-state"><p>All ${rawData.length} returned entries had sum ≥ 1 or fell below the profit threshold.</p></div>`;
+      return;
+    }
+
+    rows.sort((a, b) => {
+      let av = a[sortKey], bv = b[sortKey];
+      if (typeof av === 'string') av = av.toLowerCase();
+      if (typeof bv === 'string') bv = bv.toLowerCase();
+      if (av < bv) return sortDir === 'asc' ? -1 : 1;
+      if (av > bv) return sortDir === 'asc' ?  1 : -1;
+      return 0;
+    });
+
+    const cols = [
+      { key: 'event_title',     label: 'Event' },
+      { key: 'p_yes',           label: 'Buy YES on' },
+      { key: 'p_no',            label: 'Buy NO on' },
+      { key: 'sum',             label: 'Sum of asks' },
+      { key: 'stakeYes',        label: 'Stake YES' },
+      { key: 'stakeNo',         label: 'Stake NO' },
+      { key: 'payout',          label: 'Guaranteed payout' },
+      { key: 'roi',             label: 'Profit' },
+      { key: 'net_cents',       label: 'Net ¢/contract' },
+      { key: 'resolution_time', label: 'Resolves' },
+      { key: '_links',          label: 'Links' },
+      { key: '_log',            label: 'Log' },
+    ];
+
+    let html = `<div class="table-wrap"><table><thead><tr>`;
+    for (const col of cols) {
+      const sortable = col.key !== '_links' && col.key !== '_log';
+      let cls = '';
+      if (sortKey === col.key) cls = sortDir === 'asc' ? 'sort-asc' : 'sort-desc';
+      html += `<th ${sortable ? `data-key="${col.key}"` : ''} class="${cls}">${col.label}${sortable ? '<span class="sort-arrow"></span>' : ''}</th>`;
+    }
+    html += `</tr></thead><tbody>`;
+
+    for (const r of rows) {
+      const fmt    = n => '$' + n.toFixed(2);
+      const rowKey = `${r.event_key ?? ''}:${r.outcome_key ?? ''}`;
+      const logKey = `${r.event_id ?? r.event_title}:${r.outcome_key ?? ''}:${Math.floor(Date.now() / 60000)}`;
+      const isLogged = loggedThisSession.has(logKey);
+
+      const yesChip  = venueChip(r.buy_yes_market);
+      const noChip   = venueChip(r.buy_no_market);
+      const resDate  = r.resolution_time ? formatDate(r.resolution_time) : '—';
+      const kalshiLink = r.kalshi_event_ticker
+        ? `<a class="link-btn" href="https://kalshi.com/markets/${encodeURIComponent(r.kalshi_event_ticker)}" target="_blank" rel="noopener">Kalshi ↗</a>`
+        : '';
+      const polyLink = r.polymarket_event_slug
+        ? `<a class="link-btn" href="https://polymarket.com/event/${encodeURIComponent(r.polymarket_event_slug)}" target="_blank" rel="noopener">Polymarket ↗</a>`
+        : '';
+
+      html += `<tr data-row-key="${esc(rowKey)}">
+        <td>
+          <div class="event-title">${esc(r.event_title ?? r.event_key ?? '—')}</div>
+          ${r.label ? `<div class="event-label">${esc(r.label)}</div>` : ''}
+        </td>
+        <td>${yesChip}<div class="price-below">${fmt(r.p_yes)}</div></td>
+        <td>${noChip}<div class="price-below">${fmt(r.p_no)}</div></td>
+        <td class="mono">${fmt(r.sum)}</td>
+        <td class="mono">${fmt(r.stakeYes)}</td>
+        <td class="mono">${fmt(r.stakeNo)}</td>
+        <td class="mono">${fmt(r.payout)}</td>
+        <td class="profit-cell">${fmt(r.profit)}<div class="roi">(+${(r.roi * 100).toFixed(2)}%)</div></td>
+        <td class="mono">${r.net_cents != null ? r.net_cents.toFixed(2) : '—'}</td>
+        <td>${resDate}</td>
+        <td>${kalshiLink}${polyLink}<p class="footnote">Polymarket: gas not shown</p></td>
+        <td><button class="log-btn${isLogged ? ' logged' : ''}">${isLogged ? '✓ Logged' : '+ Log'}</button></td>
+      </tr>`;
+    }
+
+    html += `</tbody></table></div>`;
+    $('main').innerHTML = html;
+
+    // Sort listeners
+    document.querySelectorAll('thead th[data-key]').forEach(th => {
+      th.addEventListener('click', () => {
+        const key = th.dataset.key;
+        if (sortKey === key) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+        else { sortKey = key; sortDir = key === 'roi' ? 'desc' : 'asc'; }
+        render();
+      });
+    });
+  }
+
+  // ── In-place row upsert (WS update) ──────────────────────────────────────
+  function upsertRow(item) {
+    const rowKey = `${item.event_key ?? ''}:${item.outcome_key ?? ''}`;
+    rowMap.set(rowKey, item);
+    if (item.last_update_ts > maxUpdateTs) maxUpdateTs = item.last_update_ts;
+    updateStatus(rowMap.size);
+
+    const bankroll = parseFloat($('bankroll').value) || 100;
+    const r = computeRow(item, bankroll);
+    if (r) rowArbData.set(rowKey, r);
+    else   rowArbData.delete(rowKey);
+
+    const existing = document.querySelector(`tr[data-row-key="${CSS.escape(rowKey)}"]`);
+    if (existing) {
+      if (!r) { existing.remove(); return; }
+      const fmt = n => '$' + n.toFixed(2);
+      const newValues = [
+        null,
+        `${venueChip(r.buy_yes_market)}<div class="price-below">${fmt(r.p_yes)}</div>`,
+        `${venueChip(r.buy_no_market)}<div class="price-below">${fmt(r.p_no)}</div>`,
+        fmt(r.sum),
+        fmt(r.stakeYes),
+        fmt(r.stakeNo),
+        fmt(r.payout),
+        `${fmt(r.profit)}<div class="roi">(+${(r.roi * 100).toFixed(2)}%)</div>`,
+        r.net_cents != null ? r.net_cents.toFixed(2) : '—',
+        null, null, null,
+      ];
+      existing.querySelectorAll('td').forEach((td, i) => {
+        if (newValues[i] == null) return;
+        if (td.innerHTML !== newValues[i]) {
+          td.innerHTML = newValues[i];
+          td.classList.remove('flashing');
+          void td.offsetWidth;
+          td.classList.add('flashing');
+          td.addEventListener('animationend', () => td.classList.remove('flashing'), { once: true });
+        }
+      });
+    } else {
+      render();
+    }
+  }
+
+  function removeRow(event_key) {
+    for (const key of rowMap.keys()) {
+      if (key.startsWith(event_key + ':')) { rowMap.delete(key); rowArbData.delete(key); }
+    }
+    document.querySelectorAll(`tr[data-row-key^="${CSS.escape(event_key + ':')}"]`)
+      .forEach(tr => tr.remove());
+    updateStatus(rowMap.size);
+  }
+
+  // ── Status bar ────────────────────────────────────────────────────────────
+  function updateStatus(count) {
+    $('lastUpdated').textContent = `Last updated: ${new Date().toLocaleTimeString('en-US', { hour12: false })}`;
+    $('oppCount').textContent = `${count} opportunit${count === 1 ? 'y' : 'ies'}`;
+  }
+
+  setInterval(() => {
+    if (!maxUpdateTs) return;
+    const secs = Math.round((Date.now() - maxUpdateTs) / 1000);
+    $('lastUpdateAge').textContent = `Last update: ${secs}s ago`;
+  }, 1000);
+
+  // ── WS status indicator ───────────────────────────────────────────────────
+  function setWsState(state) {
+    const dot    = $('liveDot');
+    const label  = $('liveLabel');
+    const banner = $('reconnectBanner');
+    dot.className = 'live-dot';
+    banner.classList.remove('visible');
+    if (state === 'connected') {
+      dot.classList.add('connected');
+      label.textContent = 'Live';
+    } else if (state === 'reconnecting') {
+      dot.classList.add('reconnecting');
+      label.textContent = 'Reconnecting…';
+      banner.classList.add('visible');
+    } else {
+      label.textContent = 'Offline';
+    }
+  }
+
+  // ── Fallback polling ──────────────────────────────────────────────────────
+  async function fetchData() {
+    const minNetCents = $('minNetCents').value;
+    const minutes     = $('minutes').value;
+    try {
+      let json = [];
+      let ok = false;
+      for (const path of ['/api/arbs', '/api/arbitrage']) {
+        const res = await fetch(`${path}?min_net_cents=${encodeURIComponent(minNetCents)}&minutes=${encodeURIComponent(minutes)}`);
+        const body = await res.json();
+        if (res.ok) {
+          json = body;
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) throw new Error('REST fallback unavailable');
+      const items = normalizeRows(json);
+      rowMap.clear();
+      items.forEach(item => {
+        const key = `${item.event_key ?? item.kalshi_event_ticker ?? ''}:${item.outcome_key ?? 'yes'}`;
+        rowMap.set(key, item);
+      });
+      updateStatus(rowMap.size);
+      render();
+    } catch (err) {
+      rowMap.clear();
+      updateStatus(0);
+      $('main').innerHTML = `<div class="empty-state"><p><strong>No confirmed arbitrage opportunities right now.</strong><br>Check Needs Review for close calls.</p></div>`;
+    }
+  }
+
+  function startFallbackPolling() {
+    if (fallbackInterval) return;
+    console.warn('[ui] live feed unavailable — switching to 30s polling');
+    setWsState('offline');
+    $('liveLabel').textContent = 'Polling (live unavailable)';
+    fetchData();
+    fallbackInterval = setInterval(fetchData, 30_000);
+  }
+
+  function stopFallbackPolling() { clearInterval(fallbackInterval); fallbackInterval = null; }
+
+  // ── Order logging ─────────────────────────────────────────────────────────
+  async function logRow(rowKey) {
+    if (!rowKey) return;
+    const r = rowArbData.get(rowKey);
+    if (!r) return;
+
+    const minute  = Math.floor(Date.now() / 60000);
+    const dupKey  = `${r.event_id ?? r.event_title}:${r.outcome_key ?? ''}:${minute}`;
+    if (loggedThisSession.has(dupKey)) {
+      showToast('Already logged this minute', 'error');
+      return;
+    }
+
+    const bankroll = parseFloat($('bankroll').value) || 100;
+    const payload  = {
+      event_id:              r.event_id              ?? null,
+      event_title:           r.event_title           ?? r.event_key ?? '—',
+      outcome_label:         r.label                 ?? null,
+      outcome_key:           r.outcome_key           ?? null,
+      kalshi_event_ticker:   r.kalshi_event_ticker   ?? null,
+      polymarket_event_slug: r.polymarket_event_slug ?? null,
+      resolution_time:       r.resolution_time       ?? null,
+      buy_yes_venue:         r.buy_yes_market,
+      buy_no_venue:          r.buy_no_market,
+      yes_ask:               r.p_yes,
+      no_ask:                r.p_no,
+      sum_asks:              r.sum,
+      bankroll,
+      stake_yes:             r.stakeYes,
+      stake_no:              r.stakeNo,
+      expected_payout:       r.payout,
+      expected_profit:       r.profit,
+      expected_roi_pct:      r.roi * 100,
+    };
+
+    try {
+      const res  = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? 'Log failed');
+
+      loggedThisSession.add(dupKey);
+
+      // Flash row green
+      const tr = document.querySelector(`tr[data-row-key="${CSS.escape(rowKey)}"]`);
+      if (tr) {
+        tr.classList.remove('flash-success');
+        void tr.offsetWidth;
+        tr.classList.add('flash-success');
+        tr.addEventListener('animationend', () => tr.classList.remove('flash-success'), { once: true });
+        const btn = tr.querySelector('.log-btn');
+        if (btn) { btn.textContent = '✓ Logged'; btn.classList.add('logged'); }
+      }
+
+      showToast(`Logged · $${data.expected_profit.toFixed(2)} expected profit`, 'success');
+      fetchPendingCount();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function showToast(msg, type = 'success') {
+    const t = document.createElement('div');
+    t.className = `toast ${type}`;
+    t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(() => {
+      t.style.opacity = '0';
+      setTimeout(() => t.remove(), 300);
+    }, 3000);
+  }
+
+  async function fetchPendingCount() {
+    try {
+      const res   = await fetch('/api/orders/summary');
+      const stats = await res.json();
+      const pill  = $('order-count');
+      if (pill) pill.textContent = stats.pending ?? 0;
+    } catch {}
+  }
+
+  // Global delegated click handler for rows
+  document.addEventListener('click', e => {
+    // Log button
+    const logBtn = e.target.closest('.log-btn');
+    if (logBtn) {
+      e.stopPropagation();
+      logRow(logBtn.closest('tr[data-row-key]')?.dataset.rowKey);
+      return;
+    }
+    // Skip links, sort headers, regular buttons
+    if (e.target.closest('a, th')) return;
+    if (e.target.tagName === 'BUTTON' && !e.target.classList.contains('log-btn')) return;
+
+    const tr = e.target.closest('tr[data-row-key]');
+    if (!tr) return;
+
+    // Shift-click → open YES venue link
+    if (e.shiftKey) {
+      const r = rowArbData.get(tr.dataset.rowKey);
+      if (!r) return;
+      const url = r.buy_yes_market === 'kalshi' && r.kalshi_event_ticker
+        ? `https://kalshi.com/markets/${r.kalshi_event_ticker}`
+        : r.polymarket_event_slug
+          ? `https://polymarket.com/event/${r.polymarket_event_slug}`
+          : null;
+      if (url) window.open(url, '_blank');
+      return;
+    }
+
+    logRow(tr.dataset.rowKey);
+  });
+
+  // ── Socket.IO ─────────────────────────────────────────────────────────────
+  const socket = io();
+
+  socket.on('connect', () => { reconnectAttempts = 0; });
+
+  socket.on('disconnect', () => setWsState('reconnecting'));
+
+  socket.on('reconnect_attempt', n => {
+    reconnectAttempts = n;
+    setWsState('reconnecting');
+    if (n >= FALLBACK_AFTER) startFallbackPolling();
+  });
+
+  socket.on('reconnect', () => {
+    reconnectAttempts = 0;
+    stopFallbackPolling();
+    socket.emit('request_snapshot');
+  });
+
+  socket.on('ws:status', ({ connected }) => {
+    if (connected) {
+      firstLiveConnected = true;
+      stopFallbackPolling();
+      setWsState('connected');
+    } else {
+      // Live feed unavailable — fall back to polling, don't show reconnecting banner
+      startFallbackPolling();
+    }
+  });
+
+  socket.on('arbs', arbs => {
+    firstLiveConnected = true;
+    if (rowMap.size === 0) {
+      updateStatus(arbs.length);
+      if (arbs.length === 0) {
+        $('main').innerHTML = `<div class="empty-state"><p><strong>No confirmed arbitrage opportunities right now.</strong><br>Check Needs Review for close calls and price gaps.</p></div>`;
+      }
+    }
+  });
+
+  socket.on('arb:snapshot', rows => {
+    firstLiveConnected = true;
+    rowMap.clear();
+    rows.forEach(item => {
+      const key = `${item.event_key ?? ''}:${item.outcome_key ?? ''}`;
+      rowMap.set(key, item);
+      if (item.last_update_ts > maxUpdateTs) maxUpdateTs = item.last_update_ts;
+    });
+    updateStatus(rowMap.size);
+    render();
+  });
+
+  socket.on('arb:update', item => upsertRow(item));
+  socket.on('arb:remove', ({ event_key }) => removeRow(event_key));
+
+  // ── Controls ──────────────────────────────────────────────────────────────
+  $('refreshBtn').addEventListener('click', () => {
+    if (socket.connected) socket.emit('request_snapshot');
+    else fetchData();
+  });
+
+  $('bankroll').addEventListener('input', () => { if (rowMap.size > 0) render(); });
+  $('minNetCents').addEventListener('input', () => render());
+  $('minutes').addEventListener('input', () => {
+    if (socket.connected) socket.emit('request_snapshot');
+    else fetchData();
+  });
+
+  // ── Helpers ───────────────────────────────────────────────────────────────
+  function venueChip(venue) {
+    if (!venue) return '';
+    const cls   = venue === 'kalshi' ? 'chip-kalshi' : 'chip-polymarket';
+    const label = venue === 'kalshi' ? 'Kalshi' : 'Polymarket';
+    return `<span class="chip ${cls}">${label}</span>`;
+  }
+
+  function formatDate(iso) {
+    try {
+      return new Date(iso).toLocaleString('en-US', {
+        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+      });
+    } catch { return iso; }
+  }
+
+  function esc(s) {
+    return String(s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // ── Init ──────────────────────────────────────────────────────────────────
+  fetchPendingCount();
+  setTimeout(() => {
+    if (!firstLiveConnected && !fallbackInterval) startFallbackPolling();
+  }, 5000);
+
+  function normalizeRows(json) {
+    if (Array.isArray(json)) return json;
+    if (Array.isArray(json?.arbs)) return json.arbs;
+    if (Array.isArray(json?.opportunities)) return json.opportunities;
+    if (Array.isArray(json?.data)) return json.data;
+    return [];
+  }
+</script>
+</body>
+</html>

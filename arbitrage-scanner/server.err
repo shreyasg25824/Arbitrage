@@ -1,0 +1,15 @@
+[aggregator:defirate-world-cup] error: fetch failed
+[aggregator:electionbettingodds-pres-party] error: fetch failed
+[discovery] catalog failed: fetch failed — trying REST fallback
+[discovery] REST fallback failed: fetch failed
+[ws] error: getaddrinfo ENOTFOUND feeds.oddpool.com
+[ws] error: getaddrinfo ENOTFOUND feeds.oddpool.com
+[ws] error: getaddrinfo ENOTFOUND feeds.oddpool.com
+[aggregator:defirate-fed-rate-decisions] error: fetch failed
+[aggregator:electionbettingodds] error: fetch failed
+[ws] error: getaddrinfo ENOTFOUND feeds.oddpool.com
+[discovery] catalog failed: fetch failed — trying REST fallback
+[discovery] REST fallback failed: fetch failed
+[discovery] catalog failed: HTTP 429 — trying REST fallback
+[ws] error: getaddrinfo ENOTFOUND feeds.oddpool.com
+[ws] error: getaddrinfo ENOTFOUND feeds.oddpool.com

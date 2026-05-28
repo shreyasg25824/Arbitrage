@@ -1,0 +1,25 @@
+pairs:
+  # REPLACE ME — these are placeholders; run `python -m src.cli discover --query "..."` to find real IDs.
+
+  - name: "Fed holds rates in April 2026"
+    kalshi_market_id: "KXFEDDECISION-26APR-H0"          # REPLACE ME
+    polymarket_condition_id: "0x36e8ca24placeholder000"  # REPLACE ME
+    polymarket_yes_asset_id: "56914066788195652124"       # REPLACE ME
+    polymarket_no_asset_id:  "12305598867284991823"       # REPLACE ME
+    # true  = Kalshi YES ("Fed holds") matches Polymarket YES ("Fed holds")
+    # false = Kalshi YES maps to Polymarket NO (opposing definitions)
+    kalshi_yes_means_polymarket_yes: true
+
+  - name: "BTC above 70k by end of April"
+    kalshi_market_id: "KXBTC-26APR70K-Y"                 # REPLACE ME
+    polymarket_condition_id: "0xabcplaceholder000"        # REPLACE ME
+    polymarket_yes_asset_id: "placeholderYES123"          # REPLACE ME
+    polymarket_no_asset_id:  "placeholderNO456"           # REPLACE ME
+    kalshi_yes_means_polymarket_yes: true
+
+  - name: "S&P 500 ends April above 5000"
+    kalshi_market_id: "KXSPX-26APR5000-Y"                # REPLACE ME
+    polymarket_condition_id: "0xdefplaceholder000"        # REPLACE ME
+    polymarket_yes_asset_id: "placeholderSPXYES"          # REPLACE ME
+    polymarket_no_asset_id:  "placeholderSPXNO"           # REPLACE ME
+    kalshi_yes_means_polymarket_yes: true
