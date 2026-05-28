@@ -48,7 +48,7 @@ console.log(`[boot] Phase 3 (LLM extract):  ${llm.enabled ? `ACTIVE — LLM_BACK
 
 // ── Arbs endpoints — returns confirmed candidates from cache ──────────────
 function getArbsHandler(req, res) {
-  const arbs = candidateCache.rows.filter(r => r.status === 'confirmed');
+  const arbs = candidateCache.rows.filter(isConfirmedAskArb);
   res.json({ arbs, count: arbs.length, updatedAt: candidateCache.updatedAt });
 }
 
@@ -58,7 +58,7 @@ app.get('/api/arbitrage', getArbsHandler);
 // ── Health endpoint ───────────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => {
   const orders = listOrders(db, { limit: 100000 });
-  const confirmedArbs = candidateCache.rows.filter(r => r.status === 'confirmed');
+  const confirmedArbs = candidateCache.rows.filter(isConfirmedAskArb);
   res.json({
     ok: true,
     serverTime: new Date().toISOString(),
@@ -115,12 +115,12 @@ const discovery = new EventDiscovery({ apiKey: API_KEY, wsClient });
 io.on('connection', (socket) => {
   socket.emit('arb:snapshot', engine.getSnapshot());
   socket.emit('ws:status', { connected: wsClient.isConnected });
-  const confirmedArbs = candidateCache.rows.filter(r => r.status === 'confirmed');
+  const confirmedArbs = candidateCache.rows.filter(isConfirmedAskArb);
   socket.emit('arbs', confirmedArbs);
 
   socket.on('request_snapshot', () => {
     socket.emit('arb:snapshot', engine.getSnapshot());
-    const arbs = candidateCache.rows.filter(r => r.status === 'confirmed');
+    const arbs = candidateCache.rows.filter(isConfirmedAskArb);
     socket.emit('arbs', arbs);
   });
 });
@@ -199,12 +199,8 @@ app.get('/api/candidates', (req, res) => {
     if (polyChance != null && (polyChance >= 0.97 || polyChance <= 0.03)) return false;
     if (kalshiChance != null && (kalshiChance >= 0.97 || kalshiChance <= 0.03)) return false;
 
-    // Drop aggregator rows with no executable prices on either side. Midpoint-only
-    // sports rows are noisy parser signals, not actionable review candidates.
-    if (row.sourceType !== 'direct-api') {
-      const hasAnyPrice = row.polymarket?.executablePrice != null || row.kalshi?.executablePrice != null;
-      if (!hasAnyPrice) return false;
-    }
+    // Only show real direct API rows that are executable ask-price arbitrage candidates.
+    if (!isConfirmedAskArb(row)) return false;
 
     return true;
   });
@@ -230,6 +226,24 @@ async function buildAllCandidates(db) {
   const directRows = await buildDirectCandidates();
   const dbRows = buildStoredCandidateCards(db);
   return dedupeCandidateCards([...directRows, ...dbRows]).slice(0, 100);
+}
+
+function isConfirmedAskArb(row) {
+  return row?.sourceType === 'direct-api' &&
+    row.status === 'confirmed' &&
+    row.review?.matchConfidence === 'high' &&
+    row.review?.isExecutable === true &&
+    row.betPlan?.canCalculate === true &&
+    Number.isFinite(row.betPlan.askSum) &&
+    row.betPlan.askSum < 1 &&
+    Number.isFinite(row.betPlan.estimatedProfit) &&
+    row.betPlan.estimatedProfit > 0 &&
+    !isSettledLike(row.polymarket?.displayedChance) &&
+    !isSettledLike(row.kalshi?.displayedChance);
+}
+
+function isSettledLike(chance) {
+  return chance != null && (chance >= 0.97 || chance <= 0.03);
 }
 
 function buildStoredCandidateCards(db) {
@@ -264,7 +278,7 @@ async function buildDirectCandidates() {
   }
 
   return rows
-    .filter(row => row.polymarket.displayedChance != null || row.kalshi.displayedChance != null || row.polymarket.executablePrice != null || row.kalshi.executablePrice != null)
+    .filter(row => row.review?.isExecutable && row.betPlan?.canCalculate)
     .sort(sortCandidateCards)
     .slice(0, 100);
 }
@@ -445,7 +459,7 @@ async function refreshCandidates() {
     candidateCache.updatedAt = new Date().toISOString();
     candidateCache.error = null;
     console.log(`[cache] refreshed: ${rows.length} candidates`);
-    const confirmedArbs = rows.filter(r => r.status === 'confirmed');
+    const confirmedArbs = rows.filter(isConfirmedAskArb);
     io.emit('arbs', confirmedArbs);
   } catch (err) {
     candidateCache.error = err.message;
@@ -660,6 +674,11 @@ function scoreMarketMatch(k, p) {
     const minGap = Math.min(...kYears.flatMap(ky => pYears.map(py => Math.abs(ky - py))));
     if (minGap > 1) return { score: 0, confidence: 'low', reason: 'Years do not match.' };
   }
+  const kNums = materialNumbers(k.title);
+  const pNums = materialNumbers(p.title);
+  if (kNums.length && pNums.length && !kNums.some(n => pNums.includes(n))) {
+    return { score: 0, confidence: 'low', reason: `Material numeric thresholds differ (${kNums.join(', ')} vs ${pNums.join(', ')}).` };
+  }
   const tokenScore = shared.size / union.size;
   // No entityBoost or yearBoost — years are already tokens, named entities already improve Jaccard
   const categoryMatch = k.category === p.category ? 0.08 : 0;
@@ -673,6 +692,17 @@ function scoreMarketMatch(k, p) {
       ? 'Titles share the same key event/entity words and appear comparable. Still check rules before trading.'
       : 'The titles overlap enough for review, but wording or rules may differ. Open both markets before betting.',
   };
+}
+
+function materialNumbers(title) {
+  return [...String(title || '').matchAll(/\b\d+(?:\.\d+)?\b/g)]
+    .map(m => m[0])
+    .filter(raw => !/^20\d{2}$/.test(raw))
+    .map(raw => {
+      const n = Number(raw);
+      return Number.isFinite(n) ? String(Math.round(n * 10000) / 10000) : null;
+    })
+    .filter(Boolean);
 }
 
 function sortCandidateCards(a, b) {

@@ -36,18 +36,9 @@ export class ArbEngine {
     if (token === 'yes') {
       leg.yes_ask = ask;
       leg.yes_bid = bid;
-      if (venue === 'kalshi' && leg.no_ask == null) {
-        leg.no_ask = parseFloat((1 - bid).toFixed(5));
-        leg.no_ask_source = 'derived_from_yes_bid';
-      }
     } else if (token === 'no') {
       leg.no_ask = ask;
       leg.no_bid = bid;
-      leg.no_ask_source = 'explicit';
-      if (venue === 'kalshi' && leg.yes_ask == null) {
-        leg.yes_ask = parseFloat((1 - bid).toFixed(5));
-        leg.yes_ask_source = 'derived_from_no_bid';
-      }
     }
   }
 

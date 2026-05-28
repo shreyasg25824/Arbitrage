@@ -97,7 +97,7 @@
   </div>
   <header>
     <h1>Needs Review</h1>
-    <p>Close calls and price gaps between Kalshi and Polymarket. Nothing here is guaranteed until live bid/ask prices and rules match.</p>
+    <p>Ask-price arbitrage only. Each row assumes the YES leg and NO leg fill at the current ask.</p>
   </header>
   <section class="controls">
     <div>
@@ -107,9 +107,9 @@
     <div>
       <label for="show-me">Show me</label>
       <select id="show-me">
-        <option value="review" selected>Needs review + close calls</option>
+        <option value="review" selected>Ask-price arbitrage only</option>
         <option value="confirmed">Confirmed arbitrage only</option>
-        <option value="all">Everything</option>
+        <option value="all">Ask-price arbitrage only</option>
       </select>
     </div>
     <div>
@@ -338,10 +338,7 @@
         <h3>${name}</h3>
         <div class="contract-title">${esc(cleanDisplay(p?.title))}</div>
         <div class="data-line"><span>Side to buy</span><strong>${esc(p?.sideToBuy || 'Review')}</strong></div>
-        <div class="data-line"><span>Displayed chance</span><strong>${formatPct(p?.displayedChance)}</strong></div>
-        <div class="data-line"><span>Executable price</span><strong>${p?.executablePrice == null ? 'not available' : usd.format(p.executablePrice)}</strong></div>
-        <div class="data-line"><span>YES bid/ask</span><strong>${formatBook(p?.yesBid, p?.yesAsk)}</strong></div>
-        <div class="data-line"><span>NO ask</span><strong>${p?.noAsk == null ? 'not available' : usd.format(p.noAsk)}</strong></div>
+        <div class="data-line"><span>Worst-case ask</span><strong>${p?.executablePrice == null ? 'not available' : usd.format(p.executablePrice)}</strong></div>
         <a class="link-btn" href="${esc(p?.url || '#')}" target="_blank" rel="noopener">View on ${name}</a>
       </div>`;
     }
@@ -349,18 +346,16 @@
     function planHtml(o) {
       const p = o.betPlan || {};
       if (!p.canCalculate) {
-        return `<p>Bid/ask prices are missing. This is only a price-gap signal. Open both markets and verify the live buy prices before betting.</p>
-          <p><strong>Action:</strong> Open both markets and check if YES price + NO price &lt; $1.00.</p>`;
+        return `<p>Explicit ask prices are missing. This row is not an ask-price arbitrage.</p>`;
       }
       const profitClass = p.estimatedProfit >= 0 ? 'profit' : 'loss';
       return `<p>Bet ${usd.format(p.yesStake)} on YES at ${venueName(p.yesVenue)}.</p>
         <p>Bet ${usd.format(p.noStake)} on NO at ${venueName(p.noVenue)}.</p>
         <div class="plan-grid">
+          <div class="metric"><div class="metric-label">YES ask + NO ask</div><div class="metric-value">${usd.format(p.askSum || 0)}</div></div>
           <div class="metric"><div class="metric-label">Worst-case payout</div><div class="metric-value">${usd.format(p.worstCasePayout)}</div></div>
           <div class="metric"><div class="metric-label">Estimated profit</div><div class="metric-value ${profitClass}">${formatProfit(p.estimatedProfit)}</div></div>
           <div class="metric"><div class="metric-label">Estimated fees</div><div class="metric-value">${usd.format(p.estimatedFees || 0)}</div></div>
-          <div class="metric"><div class="metric-label">ROI</div><div class="metric-value">${Number(p.roi).toFixed(1)}%</div></div>
-          <div class="metric"><div class="metric-label">Bankroll</div><div class="metric-value">${usd.format(p.bankroll)}</div></div>
         </div>`;
     }
 
@@ -392,11 +387,7 @@
       // Reject settled markets (≥97% or ≤3% on either side)
       if (polyChance != null && (polyChance >= 0.97 || polyChance <= 0.03)) return false;
       if (kalshiChance != null && (kalshiChance >= 0.97 || kalshiChance <= 0.03)) return false;
-      // Reject aggregator rows with no executable prices at all
-      if (o.sourceType !== 'direct-api') {
-        const hasExec = o.polymarket?.executablePrice != null || o.kalshi?.executablePrice != null;
-        if (!hasExec) return false;
-      }
+      if (!o.review?.isExecutable || !o.betPlan?.canCalculate) return false;
       const hasPrice = polyChance != null || kalshiChance != null ||
         o.polymarket?.executablePrice != null || o.kalshi?.executablePrice != null;
       return Boolean(o.sourceUrl && o.updatedAt && (hasTitle || hasPlatformTitle) && hasPrice);
@@ -405,10 +396,6 @@
       const s = String(value || '').trim();
       if (!s || /unknown|manual title review|market title unavailable|unavailable/i.test(s)) return 'Open market to view title';
       return s;
-    }
-    function formatPct(v) { return v == null || !Number.isFinite(Number(v)) ? 'not available' : pct.format(Number(v)); }
-    function formatBook(bid, ask) {
-      return `${bid == null ? '—' : usd.format(bid)} / ${ask == null ? '—' : usd.format(ask)}`;
     }
     function formatProfit(v) { return `${v >= 0 ? '+' : '-'}${usd.format(Math.abs(v))}`; }
     function venueName(v) { return v === 'kalshi' ? 'Kalshi' : v === 'polymarket' ? 'Polymarket' : v || 'Unknown'; }

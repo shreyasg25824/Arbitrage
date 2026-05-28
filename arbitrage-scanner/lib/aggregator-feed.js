@@ -181,13 +181,13 @@ function normalizeAndScoreRows(rawRows, src) {
     const K = {
       yes_bid: row.kalshi_yes_bid ?? null,
       yes_ask: row.kalshi_yes_ask ?? null,
-      no_ask: row.kalshi_no_ask ?? (row.kalshi_yes_bid == null ? null : 1 - row.kalshi_yes_bid),
+      no_ask: row.kalshi_no_ask ?? null,
       mid: row.kalshi_mid ?? null,
     };
     const P = {
       yes_bid: row.polymarket_yes_bid ?? null,
       yes_ask: row.polymarket_yes_ask ?? null,
-      no_ask: row.polymarket_no_ask ?? (row.polymarket_yes_bid == null ? null : 1 - row.polymarket_yes_bid),
+      no_ask: row.polymarket_no_ask ?? null,
       mid: row.polymarket_mid ?? null,
     };
     let score = null;
