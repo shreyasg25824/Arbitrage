@@ -395,7 +395,7 @@
       // Reject aggregator rows with no executable prices at all
       if (o.sourceType !== 'direct-api') {
         const hasExec = o.polymarket?.executablePrice != null || o.kalshi?.executablePrice != null;
-        if (!hasExec && o.category !== 'Sports') return false;
+        if (!hasExec) return false;
       }
       const hasPrice = polyChance != null || kalshiChance != null ||
         o.polymarket?.executablePrice != null || o.kalshi?.executablePrice != null;

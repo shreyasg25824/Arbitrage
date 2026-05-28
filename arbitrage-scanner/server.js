@@ -199,10 +199,11 @@ app.get('/api/candidates', (req, res) => {
     if (polyChance != null && (polyChance >= 0.97 || polyChance <= 0.03)) return false;
     if (kalshiChance != null && (kalshiChance >= 0.97 || kalshiChance <= 0.03)) return false;
 
-    // Keep sports price-gap rows visible; many sports aggregators only publish displayed odds.
+    // Drop aggregator rows with no executable prices on either side. Midpoint-only
+    // sports rows are noisy parser signals, not actionable review candidates.
     if (row.sourceType !== 'direct-api') {
       const hasAnyPrice = row.polymarket?.executablePrice != null || row.kalshi?.executablePrice != null;
-      if (!hasAnyPrice && row.category !== 'Sports') return false;
+      if (!hasAnyPrice) return false;
     }
 
     return true;
