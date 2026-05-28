@@ -1,16 +1,10 @@
-// Kalshi fee per Oddpool's published schedule.
-// Formula: fee_per_contract = 0.07 × price × (1 − price)
-// Reference: https://kalshi.com/docs/kalshi-fee-schedule
-// Verify before trading real money — the schedule can change.
-const kalshiFee = (price) => 0.07 * price * (1 - price);
+import { kalshiTakerFee, polymarketTakerFee } from './fees.js';
 
 export class ArbEngine {
   constructor() {
     // state[event_key] = {
     //   title, resolution_time,
-    //   outcomes: {
-    //     [outcome]: { kalshi: { yes_ask, no_ask, ts }, polymarket: { yes_ask, no_ask, ts } }
-    //   }
+    //   outcomes: { [outcome]: { kalshi: bookSide, polymarket: bookSide } }
     // }
     this._state = {};
   }
@@ -41,11 +35,19 @@ export class ArbEngine {
 
     if (token === 'yes') {
       leg.yes_ask = ask;
-      // Infer missing NO side from Kalshi's implied relationship (same orderbook)
-      if (venue === 'kalshi' && leg.no_ask == null) leg.no_ask = parseFloat((1 - bid).toFixed(5));
+      leg.yes_bid = bid;
+      if (venue === 'kalshi' && leg.no_ask == null) {
+        leg.no_ask = parseFloat((1 - bid).toFixed(5));
+        leg.no_ask_source = 'derived_from_yes_bid';
+      }
     } else if (token === 'no') {
       leg.no_ask = ask;
-      if (venue === 'kalshi' && leg.yes_ask == null) leg.yes_ask = parseFloat((1 - bid).toFixed(5));
+      leg.no_bid = bid;
+      leg.no_ask_source = 'explicit';
+      if (venue === 'kalshi' && leg.yes_ask == null) {
+        leg.yes_ask = parseFloat((1 - bid).toFixed(5));
+        leg.yes_ask_source = 'derived_from_no_bid';
+      }
     }
   }
 
@@ -79,17 +81,21 @@ export class ArbEngine {
     // Direction A: buy YES on Kalshi, NO on Polymarket
     if (k.yes_ask != null && p.no_ask != null) {
       const sum = k.yes_ask + p.no_ask;
-      const fee = kalshiFee(k.yes_ask);
+      const kalshiFee = kalshiTakerFee(k.yes_ask, 1);
+      const polyFee = polymarketTakerFee(p.no_ask, 1, 'other');
+      const fee = kalshiFee + polyFee;
       const net = (1 - sum - fee) * 100;
-      if (sum < 1) candidates.push({ sum, net, yes_ask: k.yes_ask, no_ask: p.no_ask, buy_yes_market: 'kalshi', buy_no_market: 'polymarket' });
+      if (sum < 1) candidates.push({ sum, net, fee_cents: fee * 100, kalshi_fee_cents: kalshiFee * 100, polymarket_fee_cents: polyFee * 100, yes_ask: k.yes_ask, no_ask: p.no_ask, buy_yes_market: 'kalshi', buy_no_market: 'polymarket' });
     }
 
     // Direction B: buy YES on Polymarket, NO on Kalshi
     if (p.yes_ask != null && k.no_ask != null) {
       const sum = p.yes_ask + k.no_ask;
-      const fee = kalshiFee(k.no_ask);
+      const kalshiFee = kalshiTakerFee(k.no_ask, 1);
+      const polyFee = polymarketTakerFee(p.yes_ask, 1, 'other');
+      const fee = kalshiFee + polyFee;
       const net = (1 - sum - fee) * 100;
-      if (sum < 1) candidates.push({ sum, net, yes_ask: p.yes_ask, no_ask: k.no_ask, buy_yes_market: 'polymarket', buy_no_market: 'kalshi' });
+      if (sum < 1) candidates.push({ sum, net, fee_cents: fee * 100, kalshi_fee_cents: kalshiFee * 100, polymarket_fee_cents: polyFee * 100, yes_ask: p.yes_ask, no_ask: k.no_ask, buy_yes_market: 'polymarket', buy_no_market: 'kalshi' });
     }
 
     if (!candidates.length) return null;
@@ -107,6 +113,9 @@ export class ArbEngine {
       buy_yes_market: best.buy_yes_market,
       buy_no_market:  best.buy_no_market,
       net_cents: Math.round(best.net * 100) / 100,
+      fee_cents: Math.round(best.fee_cents * 100) / 100,
+      kalshi_fee_cents: Math.round(best.kalshi_fee_cents * 100) / 100,
+      polymarket_fee_cents: Math.round(best.polymarket_fee_cents * 100) / 100,
       last_update_ts,
     };
 

@@ -160,13 +160,13 @@ export function matchMarkets(a, b) {
 export function isActionableMatch(row, metadata) {
   return metadata.match_confidence === 'high' &&
     row.confidence === 'high' &&
-    row.arb_mode === 'bid-ask' &&
+    (row.arb_mode === 'ask-ask' || row.arb_mode === 'bid-ask') &&
     row.net_edge_cents != null &&
     row.net_edge_cents > 0 &&
     row.kalshi_yes_ask != null &&
-    row.kalshi_yes_bid != null &&
+    row.kalshi_no_ask != null &&
     row.polymarket_yes_ask != null &&
-    row.polymarket_yes_bid != null &&
+    row.polymarket_no_ask != null &&
     row.liquidity_ok !== false &&
     metadata.match_verdict.safe_to_compare === true;
 }

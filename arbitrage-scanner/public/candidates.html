@@ -277,9 +277,13 @@
       const noPrice = o[o.betPlan.noVenue]?.executablePrice;
       if (!isFinite(yesPrice) || !isFinite(noPrice)) return { ...o, betPlan: { ...o.betPlan, bankroll, canCalculate: false } };
       const sum = yesPrice + noPrice;
-      const fee = o.betPlan.yesVenue === 'kalshi' || o.betPlan.noVenue === 'kalshi'
-        ? 0.07 * (o.betPlan.yesVenue === 'kalshi' ? yesPrice : noPrice) * (1 - (o.betPlan.yesVenue === 'kalshi' ? yesPrice : noPrice)) * (bankroll / sum)
-        : 0;
+      const contracts = bankroll / sum;
+      const kalshiPrice = o.betPlan.yesVenue === 'kalshi' ? yesPrice : o.betPlan.noVenue === 'kalshi' ? noPrice : null;
+      const polyPrice = o.betPlan.yesVenue === 'polymarket' ? yesPrice : o.betPlan.noVenue === 'polymarket' ? noPrice : null;
+      const kalshiFee = kalshiPrice == null ? 0 : roundUpCent(0.07 * contracts * kalshiPrice * (1 - kalshiPrice));
+      const polyRate = Number(o.polymarket?.feeRate ?? categoryFeeRate(o.category));
+      const polymarketFee = polyPrice == null ? 0 : roundUpCent(polyRate * contracts * polyPrice * (1 - polyPrice));
+      const fee = kalshiFee + polymarketFee;
       return {
         ...o,
         betPlan: {
@@ -288,8 +292,12 @@
           yesStake: bankroll * yesPrice / sum,
           noStake: bankroll * noPrice / sum,
           worstCasePayout: bankroll / sum,
+          estimatedFees: fee,
+          kalshiFee,
+          polymarketFee,
           estimatedProfit: bankroll / sum - bankroll - fee,
           roi: ((bankroll / sum - bankroll - fee) / bankroll) * 100,
+          askSum: sum,
           canCalculate: true,
         },
       };
@@ -332,6 +340,8 @@
         <div class="data-line"><span>Side to buy</span><strong>${esc(p?.sideToBuy || 'Review')}</strong></div>
         <div class="data-line"><span>Displayed chance</span><strong>${formatPct(p?.displayedChance)}</strong></div>
         <div class="data-line"><span>Executable price</span><strong>${p?.executablePrice == null ? 'not available' : usd.format(p.executablePrice)}</strong></div>
+        <div class="data-line"><span>YES bid/ask</span><strong>${formatBook(p?.yesBid, p?.yesAsk)}</strong></div>
+        <div class="data-line"><span>NO ask</span><strong>${p?.noAsk == null ? 'not available' : usd.format(p.noAsk)}</strong></div>
         <a class="link-btn" href="${esc(p?.url || '#')}" target="_blank" rel="noopener">View on ${name}</a>
       </div>`;
     }
@@ -348,6 +358,7 @@
         <div class="plan-grid">
           <div class="metric"><div class="metric-label">Worst-case payout</div><div class="metric-value">${usd.format(p.worstCasePayout)}</div></div>
           <div class="metric"><div class="metric-label">Estimated profit</div><div class="metric-value ${profitClass}">${formatProfit(p.estimatedProfit)}</div></div>
+          <div class="metric"><div class="metric-label">Estimated fees</div><div class="metric-value">${usd.format(p.estimatedFees || 0)}</div></div>
           <div class="metric"><div class="metric-label">ROI</div><div class="metric-value">${Number(p.roi).toFixed(1)}%</div></div>
           <div class="metric"><div class="metric-label">Bankroll</div><div class="metric-value">${usd.format(p.bankroll)}</div></div>
         </div>`;
@@ -384,7 +395,7 @@
       // Reject aggregator rows with no executable prices at all
       if (o.sourceType !== 'direct-api') {
         const hasExec = o.polymarket?.executablePrice != null || o.kalshi?.executablePrice != null;
-        if (!hasExec) return false;
+        if (!hasExec && o.category !== 'Sports') return false;
       }
       const hasPrice = polyChance != null || kalshiChance != null ||
         o.polymarket?.executablePrice != null || o.kalshi?.executablePrice != null;
@@ -396,8 +407,20 @@
       return s;
     }
     function formatPct(v) { return v == null || !Number.isFinite(Number(v)) ? 'not available' : pct.format(Number(v)); }
+    function formatBook(bid, ask) {
+      return `${bid == null ? '—' : usd.format(bid)} / ${ask == null ? '—' : usd.format(ask)}`;
+    }
     function formatProfit(v) { return `${v >= 0 ? '+' : '-'}${usd.format(Math.abs(v))}`; }
     function venueName(v) { return v === 'kalshi' ? 'Kalshi' : v === 'polymarket' ? 'Polymarket' : v || 'Unknown'; }
+    function roundUpCent(v) { return !Number.isFinite(v) || v <= 0 ? 0 : Math.ceil(v * 100 - 1e-9) / 100; }
+    function categoryFeeRate(category) {
+      const c = String(category || '').toLowerCase();
+      if (/geo|war|iran|israel|russia|ukraine|china|military|conflict/.test(c)) return 0;
+      if (/crypto/.test(c)) return 0.07;
+      if (/sport/.test(c)) return 0.03;
+      if (/finance|politic|mention|tech/.test(c)) return 0.04;
+      return 0.05;
+    }
     function sourceLabel(v) { return v === 'web search' ? 'Web search' : v === 'third-party aggregator' ? 'Third-party aggregator' : 'Polymarket + Kalshi'; }
     function shortWarning(w) {
       if (/bid\/ask/i.test(w)) return 'Bid/ask missing';

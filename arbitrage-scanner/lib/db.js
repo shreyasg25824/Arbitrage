@@ -14,15 +14,19 @@ CREATE TABLE IF NOT EXISTS aggregator_candidates (
   outcome_label      TEXT    NOT NULL,
   kalshi_yes_ask     REAL,
   kalshi_yes_bid     REAL,
+  kalshi_no_ask      REAL,
   kalshi_mid         REAL,
   polymarket_yes_ask REAL,
   polymarket_yes_bid REAL,
+  polymarket_no_ask  REAL,
   polymarket_mid     REAL,
   arb_mode           TEXT    NOT NULL,
   buy_yes_venue      TEXT,
   buy_no_venue       TEXT,
   gross_edge_cents   REAL,
   kalshi_fee_cents   REAL,
+  polymarket_fee_cents REAL,
+  fee_cents          REAL,
   net_edge_cents     REAL,
   confidence         TEXT    NOT NULL,
   clean_event_title  TEXT,
@@ -125,6 +129,10 @@ function migrateDb(db) {
   const candCols = db.prepare("PRAGMA table_info(aggregator_candidates)").all().map(c => c.name);
   const additions = [
     ['clean_event_title', 'TEXT'],
+    ['kalshi_no_ask', 'REAL'],
+    ['polymarket_no_ask', 'REAL'],
+    ['polymarket_fee_cents', 'REAL'],
+    ['fee_cents', 'REAL'],
     ['kalshi_market_title', 'TEXT'],
     ['polymarket_market_title', 'TEXT'],
     ['kalshi_contract_side', 'TEXT'],
@@ -220,6 +228,7 @@ export function deleteOrder(db, id) {
 
 export function insertCandidates(db, rows) {
   const optional = [
+    'kalshi_no_ask', 'polymarket_no_ask', 'polymarket_fee_cents', 'fee_cents',
     'clean_event_title', 'kalshi_market_title', 'polymarket_market_title',
     'kalshi_contract_side', 'polymarket_contract_side',
     'kalshi_resolution_summary', 'polymarket_resolution_summary',
@@ -230,10 +239,10 @@ export function insertCandidates(db, rows) {
   const stmt = db.prepare(`
     INSERT OR IGNORE INTO aggregator_candidates (
       source, source_url, category, event_title, outcome_label,
-      kalshi_yes_ask, kalshi_yes_bid, kalshi_mid,
-      polymarket_yes_ask, polymarket_yes_bid, polymarket_mid,
+      kalshi_yes_ask, kalshi_yes_bid, kalshi_no_ask, kalshi_mid,
+      polymarket_yes_ask, polymarket_yes_bid, polymarket_no_ask, polymarket_mid,
       arb_mode, buy_yes_venue, buy_no_venue,
-      gross_edge_cents, kalshi_fee_cents, net_edge_cents,
+      gross_edge_cents, kalshi_fee_cents, polymarket_fee_cents, fee_cents, net_edge_cents,
       confidence,
       clean_event_title, kalshi_market_title, polymarket_market_title,
       kalshi_contract_side, polymarket_contract_side,
@@ -244,10 +253,10 @@ export function insertCandidates(db, rows) {
       fetched_at
     ) VALUES (
       @source, @source_url, @category, @event_title, @outcome_label,
-      @kalshi_yes_ask, @kalshi_yes_bid, @kalshi_mid,
-      @polymarket_yes_ask, @polymarket_yes_bid, @polymarket_mid,
+      @kalshi_yes_ask, @kalshi_yes_bid, @kalshi_no_ask, @kalshi_mid,
+      @polymarket_yes_ask, @polymarket_yes_bid, @polymarket_no_ask, @polymarket_mid,
       @arb_mode, @buy_yes_venue, @buy_no_venue,
-      @gross_edge_cents, @kalshi_fee_cents, @net_edge_cents,
+      @gross_edge_cents, @kalshi_fee_cents, @polymarket_fee_cents, @fee_cents, @net_edge_cents,
       @confidence,
       @clean_event_title, @kalshi_market_title, @polymarket_market_title,
       @kalshi_contract_side, @polymarket_contract_side,

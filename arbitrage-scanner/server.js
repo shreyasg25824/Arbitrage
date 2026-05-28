@@ -16,6 +16,7 @@ import { extractWithLLM, llmStatus } from './lib/llm/index.js';
 import { isActionableMatch } from './lib/market-matcher.js';
 import { kalshiAuthHeaders, hasKalshiAuth } from './lib/kalshi-auth.js';
 import { polyAuthHeaders, hasPolyAuth } from './lib/polymarket-auth.js';
+import { kalshiTakerFee, polymarketFeeRate, polymarketTakerFee } from './lib/fees.js';
 import pLimit from 'p-limit';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -198,10 +199,10 @@ app.get('/api/candidates', (req, res) => {
     if (polyChance != null && (polyChance >= 0.97 || polyChance <= 0.03)) return false;
     if (kalshiChance != null && (kalshiChance >= 0.97 || kalshiChance <= 0.03)) return false;
 
-    // Drop aggregator rows with no executable prices on either side (pure noise)
+    // Keep sports price-gap rows visible; many sports aggregators only publish displayed odds.
     if (row.sourceType !== 'direct-api') {
       const hasAnyPrice = row.polymarket?.executablePrice != null || row.kalshi?.executablePrice != null;
-      if (!hasAnyPrice) return false;
+      if (!hasAnyPrice && row.category !== 'Sports') return false;
     }
 
     return true;
@@ -300,12 +301,20 @@ async function fetchKalshiMarkets() {
     'KXLAKECONF',      // Kari Lake ambassador
     'KXTVSEASONRELEASETHELASTOFUS', // TV release markets
     'KXLAKSENIOM',     // other misc
+    'KXMLBGAME', 'KXMLBSPREAD', 'KXMLBTOTAL',
+    'KXNBAGAME', 'KXNBASPREAD', 'KXNBATOTAL',
+    'KXNHLGAME', 'KXNHLSPREAD', 'KXNHLTOTAL',
+    'KXNFLGAME', 'KXNFLSPREAD', 'KXNFLTOTAL',
   ];
 
   // Fetch all targeted series in parallel
+  const urls = [
+    ...TARGET_SERIES.map(series => `${base}?status=open&limit=100&series_ticker=${series}`),
+    `${base}?status=open&limit=100&category=sports`,
+  ];
   const results = await Promise.allSettled(
-    TARGET_SERIES.map(series =>
-      fetch(`${base}?status=open&limit=100&series_ticker=${series}`, {
+    urls.map(url =>
+      fetch(url, {
         headers,
         signal: AbortSignal.timeout(10_000),
       })
@@ -382,37 +391,50 @@ async function enrichPolymarketWithOrderBook(markets) {
   const clobBase = 'https://clob.polymarket.com';
   // Only enrich the top markets by volume to avoid long fetch times
   const targets = markets
-    .filter(m => m._clobTokenId)
+    .filter(m => m._clobTokenIds?.yes || m._clobTokenIds?.no)
     .sort((a, b) => (b.volume || 0) - (a.volume || 0))
-    .slice(0, 40);
+    .slice(0, 80);
 
   let enriched = 0;
   await Promise.allSettled(
     targets.map(async m => {
       try {
-        const path = '/book';
-        const query = `?token_id=${encodeURIComponent(m._clobTokenId)}`;
-        const authHdrs = polyAuthHeaders('GET', path);
-        const res = await fetch(`${clobBase}${path}${query}`, {
-          headers: { ...authHdrs, Accept: 'application/json' },
-          signal: AbortSignal.timeout(5_000),
-        });
-        if (!res.ok) return;
-        const book = await res.json();
-        const bestAsk = book.asks?.[0]?.price != null ? Number(book.asks[0].price) : null;
-        const bestBid = book.bids?.[0]?.price != null ? Number(book.bids[0].price) : null;
-        if (bestAsk != null) m.yesAsk = bestAsk;
-        if (bestBid != null) m.yesBid = bestBid;
-        if (bestAsk != null || bestBid != null) {
-          m.displayedChance = (bestBid != null && bestAsk != null)
-            ? (bestBid + bestAsk) / 2
-            : bestAsk ?? bestBid;
+        const [yesBook, noBook] = await Promise.all([
+          m._clobTokenIds?.yes ? fetchPolymarketBook(clobBase, m._clobTokenIds.yes) : null,
+          m._clobTokenIds?.no ? fetchPolymarketBook(clobBase, m._clobTokenIds.no) : null,
+        ]);
+        if (yesBook?.ask != null) m.yesAsk = yesBook.ask;
+        if (yesBook?.bid != null) m.yesBid = yesBook.bid;
+        if (noBook?.ask != null) m.noAsk = noBook.ask;
+        if (noBook?.bid != null) m.noBid = noBook.bid;
+        if (yesBook || noBook) {
+          m.displayedChance = (m.yesBid != null && m.yesAsk != null)
+            ? (m.yesBid + m.yesAsk) / 2
+            : m.yesAsk ?? m.yesBid ?? m.displayedChance;
           enriched++;
         }
       } catch {}
     })
   );
   console.log(`[polymarket] enriched ${enriched}/${targets.length} markets with CLOB order book`);
+}
+
+async function fetchPolymarketBook(clobBase, tokenId) {
+  const path = '/book';
+  const query = `?token_id=${encodeURIComponent(tokenId)}`;
+  const authHdrs = polyAuthHeaders('GET', path);
+  const res = await fetch(`${clobBase}${path}${query}`, {
+    headers: { ...authHdrs, Accept: 'application/json' },
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!res.ok) return null;
+  const book = await res.json();
+  const asks = Array.isArray(book.asks) ? book.asks.map(o => Number(o.price)).filter(Number.isFinite) : [];
+  const bids = Array.isArray(book.bids) ? book.bids.map(o => Number(o.price)).filter(Number.isFinite) : [];
+  return {
+    ask: asks.length ? Math.min(...asks) : null,
+    bid: bids.length ? Math.max(...bids) : null,
+  };
 }
 
 async function refreshCandidates() {
@@ -474,8 +496,11 @@ function normalizePolymarketMarket(m) {
   const yesMid = numberPrice(prices[yesIndex >= 0 ? yesIndex : 0]);
   const yesAsk = numberPrice(m.bestAsk ?? m.best_ask ?? m.ask);
   const yesBid = numberPrice(m.bestBid ?? m.best_bid ?? m.bid);
+  const noAsk = numberPrice(m.noAsk ?? m.no_ask);
+  const noBid = numberPrice(m.noBid ?? m.no_bid);
   if (!title || title === 'Needs manual title review' || (yesMid == null && yesAsk == null && yesBid == null)) return null;
   const clobTokenIds = parseArrayish(m.clobTokenIds);
+  const noIndex = outcomes.findIndex(o => /^no$/i.test(o));
   return {
     platform: 'polymarket',
     id: m.conditionId || m.id || m.slug,
@@ -484,6 +509,8 @@ function normalizePolymarketMarket(m) {
     category: normalizeCategory(m.category || m.tags || '', title),
     yesAsk,
     yesBid,
+    noAsk,
+    noBid,
     displayedChance: yesMid ?? yesAsk ?? yesBid,
     volume: Number(m.volume24hr || m.volume24h || m.volume || 0),
     liquidity: Number(m.liquidity || 0),
@@ -491,7 +518,10 @@ function normalizePolymarketMarket(m) {
     url: m.slug ? `https://polymarket.com/market/${encodeURIComponent(m.slug)}` : 'https://polymarket.com/markets',
     tokens: tokenizeTitle(title),
     years: yearsIn(title),
-    _clobTokenId: clobTokenIds[0] || null,
+    _clobTokenIds: {
+      yes: clobTokenIds[yesIndex >= 0 ? yesIndex : 0] || null,
+      no: clobTokenIds[noIndex >= 0 ? noIndex : 1] || null,
+    },
   };
 }
 
@@ -502,14 +532,18 @@ function makeDirectCandidate(k, p, match) {
       yesVenue: 'polymarket',
       noVenue: 'kalshi',
       yesPrice: p.yesAsk,
-      noPrice: k.noAsk ?? (k.yesBid == null ? null : 1 - k.yesBid),
+      noPrice: k.noAsk,
+      polyPrice: p.yesAsk,
+      kalshiPrice: k.noAsk,
       displayGap: Math.abs((p.displayedChance ?? 0) - (k.displayedChance ?? 0)),
     },
     {
       yesVenue: 'kalshi',
       noVenue: 'polymarket',
       yesPrice: k.yesAsk,
-      noPrice: p.yesBid == null ? null : 1 - p.yesBid,
+      noPrice: p.noAsk,
+      polyPrice: p.noAsk,
+      kalshiPrice: k.yesAsk,
       displayGap: Math.abs((k.displayedChance ?? 0) - (p.displayedChance ?? 0)),
     },
   ];
@@ -519,8 +553,10 @@ function makeDirectCandidate(k, p, match) {
   const chosen = executable || options.sort((a, b) => b.displayGap - a.displayGap)[0];
   const canCalculate = Boolean(executable);
   const sum = canCalculate ? chosen.yesPrice + chosen.noPrice : null;
-  const kalshiPrice = chosen.yesVenue === 'kalshi' ? chosen.yesPrice : chosen.noPrice;
-  const estimatedFees = canCalculate ? 0.07 * kalshiPrice * (1 - kalshiPrice) * (bankroll / sum) : null;
+  const contracts = canCalculate ? bankroll / sum : null;
+  const kalshiFee = canCalculate ? kalshiTakerFee(chosen.kalshiPrice, contracts) : null;
+  const polymarketFee = canCalculate ? polymarketTakerFee(chosen.polyPrice, contracts, p.category || match.category) : null;
+  const estimatedFees = canCalculate ? kalshiFee + polymarketFee : null;
   const estimatedProfit = canCalculate ? bankroll / sum - bankroll - estimatedFees : null;
   const gap = Math.abs((p.displayedChance ?? 0) - (k.displayedChance ?? 0));
   const status = canCalculate && sum < 1 && estimatedProfit > 0 && match.confidence === 'high'
@@ -545,6 +581,10 @@ function makeDirectCandidate(k, p, match) {
       sideToBuy: chosen.yesVenue === 'polymarket' ? 'YES' : chosen.noVenue === 'polymarket' ? 'NO' : 'Review',
       displayedChance: p.displayedChance,
       executablePrice: chosen.yesVenue === 'polymarket' ? chosen.yesPrice : chosen.noVenue === 'polymarket' ? chosen.noPrice : p.yesAsk,
+      yesAsk: p.yesAsk,
+      yesBid: p.yesBid,
+      noAsk: p.noAsk,
+      feeRate: polymarketFeeRate(p.category || match.category),
       url: p.url,
     },
     kalshi: {
@@ -552,6 +592,9 @@ function makeDirectCandidate(k, p, match) {
       sideToBuy: chosen.yesVenue === 'kalshi' ? 'YES' : chosen.noVenue === 'kalshi' ? 'NO' : 'Review',
       displayedChance: k.displayedChance,
       executablePrice: chosen.yesVenue === 'kalshi' ? chosen.yesPrice : chosen.noVenue === 'kalshi' ? chosen.noPrice : k.yesAsk,
+      yesAsk: k.yesAsk,
+      yesBid: k.yesBid,
+      noAsk: k.noAsk,
       url: k.url,
     },
     betPlan: canCalculate ? {
@@ -561,7 +604,12 @@ function makeDirectCandidate(k, p, match) {
       yesStake: bankroll * chosen.yesPrice / sum,
       noStake: bankroll * chosen.noPrice / sum,
       worstCasePayout: bankroll / sum,
+      estimatedFees,
+      kalshiFee,
+      polymarketFee,
       estimatedProfit,
+      roi: (estimatedProfit / bankroll) * 100,
+      askSum: sum,
       canCalculate: true,
     } : {
       bankroll,
@@ -570,7 +618,12 @@ function makeDirectCandidate(k, p, match) {
       yesStake: null,
       noStake: null,
       worstCasePayout: null,
+      estimatedFees: null,
+      kalshiFee: null,
+      polymarketFee: null,
       estimatedProfit: null,
+      roi: null,
+      askSum: null,
       canCalculate: false,
     },
     review: {
@@ -578,7 +631,7 @@ function makeDirectCandidate(k, p, match) {
       reason: match.reason,
       warnings: [
         match.confidence === 'high' ? null : 'Rules need review',
-        canCalculate ? null : 'Bid/ask missing',
+        canCalculate ? null : 'Executable ask missing',
         'Direct Kalshi and Polymarket market match',
       ].filter(Boolean),
       hasBidAsk: canCalculate,
@@ -737,16 +790,18 @@ function statusForCandidate(row) {
 function normalizeOpportunity(row) {
   const status = normalizedStatus(row);
   const bankroll = 100;
-  const hasBidAsk = row.kalshi_yes_ask != null && row.kalshi_yes_bid != null && row.polymarket_yes_ask != null && row.polymarket_yes_bid != null;
+  const hasAskPair = row.kalshi_yes_ask != null && row.kalshi_no_ask != null && row.polymarket_yes_ask != null && row.polymarket_no_ask != null;
   const yesVenue = row.buy_yes_venue;
   const noVenue = row.buy_no_venue;
-  const yesPrice = hasBidAsk && yesVenue ? (yesVenue === 'kalshi' ? row.kalshi_yes_ask : row.polymarket_yes_ask) : null;
-  const noPrice = hasBidAsk && noVenue ? (noVenue === 'kalshi' ? 1 - row.kalshi_yes_bid : 1 - row.polymarket_yes_bid) : null;
+  const yesPrice = hasAskPair && yesVenue ? (yesVenue === 'kalshi' ? row.kalshi_yes_ask : row.polymarket_yes_ask) : null;
+  const noPrice = hasAskPair && noVenue ? (noVenue === 'kalshi' ? row.kalshi_no_ask : row.polymarket_no_ask) : null;
   const canCalculate = Number.isFinite(yesPrice) && Number.isFinite(noPrice);
   const sum = canCalculate ? yesPrice + noPrice : null;
   const kalshiSidePrice = yesVenue === 'kalshi' ? yesPrice : noPrice;
+  const polymarketSidePrice = yesVenue === 'polymarket' ? yesPrice : noPrice;
+  const contracts = canCalculate ? bankroll / sum : null;
   const estimatedFees = canCalculate && Number.isFinite(kalshiSidePrice)
-    ? 0.07 * kalshiSidePrice * (1 - kalshiSidePrice) * (bankroll / sum)
+    ? kalshiTakerFee(kalshiSidePrice, contracts) + polymarketTakerFee(polymarketSidePrice, contracts, row.category)
     : null;
   const betPlan = canCalculate ? {
     bankroll,
@@ -755,8 +810,12 @@ function normalizeOpportunity(row) {
     yesStake: bankroll * yesPrice / sum,
     noStake: bankroll * noPrice / sum,
     worstCasePayout: bankroll / sum,
+    estimatedFees,
+    kalshiFee: kalshiTakerFee(kalshiSidePrice, contracts),
+    polymarketFee: polymarketTakerFee(polymarketSidePrice, contracts, row.category),
     estimatedProfit: bankroll / sum - bankroll - estimatedFees,
     roi: ((bankroll / sum - bankroll - estimatedFees) / bankroll) * 100,
+    askSum: sum,
     canCalculate: true,
   } : {
     bankroll,
@@ -765,8 +824,12 @@ function normalizeOpportunity(row) {
     yesStake: null,
     noStake: null,
     worstCasePayout: null,
+    estimatedFees: null,
+    kalshiFee: null,
+    polymarketFee: null,
     estimatedProfit: null,
     roi: null,
+    askSum: null,
     canCalculate: false,
   };
 
@@ -774,7 +837,7 @@ function normalizeOpportunity(row) {
   const sports = extractSports(eventTitle);
   const warnings = [
     ...safeJson(row.warnings, []),
-    hasBidAsk ? null : 'Bid/ask missing',
+    hasAskPair ? null : 'Executable ask missing',
     row.match_confidence !== 'high' ? 'Rules need review' : null,
     row.arb_mode === 'mid-only' ? 'Midpoint only' : null,
     /llm:|defirate|electionbettingodds|270towin|predictmarketcap|bettorsinsider/i.test(row.source || '') ? 'Aggregator data' : null,
@@ -796,6 +859,10 @@ function normalizeOpportunity(row) {
       sideToBuy: row.polymarket_contract_side || sideForVenue(row, 'polymarket'),
       displayedChance: row.polymarket_mid ?? row.polymarket_yes_ask ?? row.polymarket_yes_bid ?? null,
       executablePrice: executablePrice(row, 'polymarket'),
+      yesAsk: row.polymarket_yes_ask,
+      yesBid: row.polymarket_yes_bid,
+      noAsk: row.polymarket_no_ask,
+      feeRate: polymarketFeeRate(row.category),
       url: row.polymarket_market_url,
     },
     kalshi: {
@@ -803,6 +870,9 @@ function normalizeOpportunity(row) {
       sideToBuy: row.kalshi_contract_side || sideForVenue(row, 'kalshi'),
       displayedChance: row.kalshi_mid ?? row.kalshi_yes_ask ?? row.kalshi_yes_bid ?? null,
       executablePrice: executablePrice(row, 'kalshi'),
+      yesAsk: row.kalshi_yes_ask,
+      yesBid: row.kalshi_yes_bid,
+      noAsk: row.kalshi_no_ask,
       url: row.kalshi_market_url,
     },
     betPlan,
@@ -811,8 +881,8 @@ function normalizeOpportunity(row) {
       reason: safeJson(row.match_reasons, [])[0] || 'Open both markets and verify the live buy prices before betting.',
       warnings,
       needsRuleCheck: row.match_confidence !== 'high',
-      hasBidAsk,
-      isExecutable: canCalculate && sum < 1 && row.match_confidence === 'high',
+      hasBidAsk: hasAskPair,
+      isExecutable: canCalculate && sum < 1 && row.match_confidence === 'high' && (row.net_edge_cents ?? 0) > 0,
     },
     technical: row,
   };
@@ -847,12 +917,12 @@ function unusableCandidateReason(row) {
 }
 
 function normalizedStatus(row) {
-  const hasBidAsk = row.kalshi_yes_ask != null && row.kalshi_yes_bid != null && row.polymarket_yes_ask != null && row.polymarket_yes_bid != null;
+  const hasAskPair = row.kalshi_yes_ask != null && row.kalshi_no_ask != null && row.polymarket_yes_ask != null && row.polymarket_no_ask != null;
   const yesVenue = row.buy_yes_venue;
   const noVenue = row.buy_no_venue;
-  const yesPrice = hasBidAsk && yesVenue ? (yesVenue === 'kalshi' ? row.kalshi_yes_ask : row.polymarket_yes_ask) : null;
-  const noPrice = hasBidAsk && noVenue ? (noVenue === 'kalshi' ? 1 - row.kalshi_yes_bid : 1 - row.polymarket_yes_bid) : null;
-  if (!hasBidAsk || !Number.isFinite(yesPrice) || !Number.isFinite(noPrice)) return 'price_gap';
+  const yesPrice = hasAskPair && yesVenue ? (yesVenue === 'kalshi' ? row.kalshi_yes_ask : row.polymarket_yes_ask) : null;
+  const noPrice = hasAskPair && noVenue ? (noVenue === 'kalshi' ? row.kalshi_no_ask : row.polymarket_no_ask) : null;
+  if (!hasAskPair || !Number.isFinite(yesPrice) || !Number.isFinite(noPrice)) return 'price_gap';
   if (row.match_confidence !== 'high') return 'needs_rule_check';
   const sum = yesPrice + noPrice;
   if (sum < 1 && (row.net_edge_cents ?? 0) > 0) return 'confirmed';
@@ -876,10 +946,7 @@ function cleanTitle(title) {
 function executablePrice(row, venue) {
   const side = row[`${venue}_contract_side`];
   if (side === 'YES') return row[`${venue}_yes_ask`] ?? null;
-  if (side === 'NO') {
-    const bid = row[`${venue}_yes_bid`];
-    return bid == null ? null : 1 - bid;
-  }
+  if (side === 'NO') return row[`${venue}_no_ask`] ?? null;
   return null;
 }
 
@@ -890,7 +957,7 @@ function sideForVenue(row, venue) {
 }
 
 function normalizeCategory(category, title) {
-  if (/nba|nfl|mlb|nhl|world cup|super bowl|champions league|march madness|knicks|celtics|chiefs|bills/i.test(title)) return 'Sports';
+  if (/sports|KX(MLB|NBA|NHL|NFL|MVESPORTS|NCAAM)|nba|nfl|mlb|nhl|world cup|super bowl|champions league|march madness|knicks|celtics|chiefs|bills/i.test(`${category || ''} ${title || ''}`)) return 'Sports';
   if (/fed|rate|inflation|fomc/i.test(title)) return 'Economy';
   if (/bitcoin|crypto|ethereum/i.test(title)) return 'Crypto';
   if (/election|senate|house|president|nominee|governor/i.test(title)) return 'Politics';

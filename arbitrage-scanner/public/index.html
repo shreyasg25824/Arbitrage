@@ -363,10 +363,13 @@
     const stakeYes = bankroll * p_yes / sum;
     const stakeNo  = bankroll * p_no  / sum;
     const payout   = bankroll / sum;
-    const profit   = payout - bankroll;
-    const roi      = (1 - sum) / sum;
+    const contracts = bankroll / sum;
+    const feeCentsPerPair = Number(item.fee_cents ?? 0);
+    const fees = (feeCentsPerPair / 100) * contracts;
+    const profit   = payout - bankroll - fees;
+    const roi      = profit / bankroll;
 
-    return { ...item, p_yes, p_no, sum, stakeYes, stakeNo, payout, profit, roi };
+    return { ...item, p_yes, p_no, sum, stakeYes, stakeNo, payout, fees, profit, roi };
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -413,6 +416,7 @@
       { key: 'stakeYes',        label: 'Stake YES' },
       { key: 'stakeNo',         label: 'Stake NO' },
       { key: 'payout',          label: 'Guaranteed payout' },
+      { key: 'fees',            label: 'Est. fees' },
       { key: 'roi',             label: 'Profit' },
       { key: 'net_cents',       label: 'Net ¢/contract' },
       { key: 'resolution_time', label: 'Resolves' },
@@ -456,6 +460,7 @@
         <td class="mono">${fmt(r.stakeYes)}</td>
         <td class="mono">${fmt(r.stakeNo)}</td>
         <td class="mono">${fmt(r.payout)}</td>
+        <td class="mono">${fmt(r.fees)}</td>
         <td class="profit-cell">${fmt(r.profit)}<div class="roi">(+${(r.roi * 100).toFixed(2)}%)</div></td>
         <td class="mono">${r.net_cents != null ? r.net_cents.toFixed(2) : '—'}</td>
         <td>${resDate}</td>
@@ -502,6 +507,7 @@
         fmt(r.stakeYes),
         fmt(r.stakeNo),
         fmt(r.payout),
+        fmt(r.fees),
         `${fmt(r.profit)}<div class="roi">(+${(r.roi * 100).toFixed(2)}%)</div>`,
         r.net_cents != null ? r.net_cents.toFixed(2) : '—',
         null, null, null,
@@ -817,11 +823,35 @@
   }, 5000);
 
   function normalizeRows(json) {
-    if (Array.isArray(json)) return json;
-    if (Array.isArray(json?.arbs)) return json.arbs;
-    if (Array.isArray(json?.opportunities)) return json.opportunities;
-    if (Array.isArray(json?.data)) return json.data;
-    return [];
+    const rows = Array.isArray(json) ? json
+      : Array.isArray(json?.arbs) ? json.arbs
+      : Array.isArray(json?.opportunities) ? json.opportunities
+      : Array.isArray(json?.data) ? json.data
+      : [];
+    return rows.map(row => {
+      if (!row?.betPlan) return row;
+      const yesVenue = row.betPlan.yesVenue;
+      const noVenue = row.betPlan.noVenue;
+      const yesPrice = row[yesVenue]?.executablePrice;
+      const noPrice = row[noVenue]?.executablePrice;
+      const contracts = row.betPlan.worstCasePayout ?? (yesPrice && noPrice ? 100 / (yesPrice + noPrice) : null);
+      const feeCents = row.betPlan.estimatedFees != null && contracts
+        ? (row.betPlan.estimatedFees / contracts) * 100
+        : 0;
+      return {
+        event_key: row.id,
+        event_title: row.eventTitle,
+        outcome_key: 'yes',
+        label: row.marketType || row.category,
+        buy_yes_market: yesVenue,
+        buy_no_market: noVenue,
+        yes_ask: yesPrice,
+        no_ask: noPrice,
+        fee_cents: feeCents,
+        net_cents: row.betPlan.estimatedProfit != null && contracts ? (row.betPlan.estimatedProfit / contracts) * 100 : null,
+        last_update_ts: row.updatedAt ? new Date(row.updatedAt).getTime() : Date.now(),
+      };
+    });
   }
 </script>
 </body>

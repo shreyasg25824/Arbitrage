@@ -1,44 +1,48 @@
-// Pure arbitrage math — no I/O. Two modes: bid-ask (precise) and mid-only (heuristic).
+// Pure arbitrage math — no I/O. Two modes: ask-ask (executable) and mid-only (heuristic).
 
-// Kalshi fee approximation per contract. Verify against https://kalshi.com/docs/fees before trading.
-export function kalshiFeePerContract(price) {
-  return 0.07 * price * (1 - price);
-}
+import { kalshiTakerFee, polymarketTakerFee } from './fees.js';
 
-// Mode A: bid-ask on both sides → high confidence.
-// Tries both directions; picks the one with greater gross edge.
-// Direction 1: buy YES Kalshi at K.yes_ask, buy NO Poly at (1 - P.yes_bid)
-// Direction 2: buy YES Poly at P.yes_ask, buy NO Kalshi at (1 - K.yes_bid)
-export function scoreBidAsk({ K, P }) {
+// Mode A: executable asks on both sides → high confidence.
+// Tries both directions; picks the lower YES ask + NO ask pair after fees.
+// Direction 1: buy YES Kalshi at K.yes_ask, buy NO Poly at P.no_ask
+// Direction 2: buy YES Poly at P.yes_ask, buy NO Kalshi at K.no_ask
+export function scoreBidAsk({ K, P, category = 'other' }) {
   if (!K || !P) return null;
-  if (K.yes_ask == null || K.yes_bid == null || P.yes_ask == null || P.yes_bid == null) return null;
+  if (K.yes_ask == null || K.no_ask == null || P.yes_ask == null || P.no_ask == null) return null;
 
-  const d1 = P.yes_bid - K.yes_ask;
-  const d2 = K.yes_bid - P.yes_ask;
+  const candidates = [
+    { buy_yes_venue: 'kalshi', buy_no_venue: 'polymarket', yes_price: K.yes_ask, no_price: P.no_ask, kalshi_price: K.yes_ask, polymarket_price: P.no_ask },
+    { buy_yes_venue: 'polymarket', buy_no_venue: 'kalshi', yes_price: P.yes_ask, no_price: K.no_ask, kalshi_price: K.no_ask, polymarket_price: P.yes_ask },
+  ].map(c => {
+    const sum = c.yes_price + c.no_price;
+    const kalshiFee = kalshiTakerFee(c.kalshi_price, 1);
+    const polymarketFee = polymarketTakerFee(c.polymarket_price, 1, category);
+    const fee = kalshiFee + polymarketFee;
+    return {
+      ...c,
+      sum,
+      grossEdge: 1 - sum,
+      kalshiFee,
+      polymarketFee,
+      fee,
+      netEdge: 1 - sum - fee,
+    };
+  });
 
-  let buy_yes_venue, buy_no_venue, kalshiSidePrice, grossEdge;
-  if (d1 >= d2) {
-    buy_yes_venue   = 'kalshi';
-    buy_no_venue    = 'polymarket';
-    kalshiSidePrice = K.yes_ask;
-    grossEdge       = d1;
-  } else {
-    buy_yes_venue   = 'polymarket';
-    buy_no_venue    = 'kalshi';
-    kalshiSidePrice = 1 - K.yes_bid;
-    grossEdge       = d2;
-  }
-
-  const kalshiFee = kalshiFeePerContract(kalshiSidePrice);
-  const netEdge   = grossEdge - kalshiFee;
+  const best = candidates.sort((a, b) => b.netEdge - a.netEdge)[0];
 
   return {
-    arb_mode:         'bid-ask',
-    buy_yes_venue,
-    buy_no_venue,
-    gross_edge_cents: grossEdge * 100,
-    kalshi_fee_cents: kalshiFee * 100,
-    net_edge_cents:   netEdge  * 100,
+    arb_mode:         'ask-ask',
+    buy_yes_venue:    best.buy_yes_venue,
+    buy_no_venue:     best.buy_no_venue,
+    yes_price:        best.yes_price,
+    no_price:         best.no_price,
+    sum_asks:         best.sum,
+    gross_edge_cents: best.grossEdge * 100,
+    kalshi_fee_cents: best.kalshiFee * 100,
+    polymarket_fee_cents: best.polymarketFee * 100,
+    fee_cents:        best.fee * 100,
+    net_edge_cents:   best.netEdge * 100,
     confidence:       'high',
   };
 }

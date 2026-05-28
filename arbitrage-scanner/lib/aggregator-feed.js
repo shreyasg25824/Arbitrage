@@ -178,11 +178,21 @@ function normalizeAndScoreRows(rawRows, src) {
   const fetched_at = new Date().toISOString();
   const rows = [];
   for (const row of rawRows) {
-    const K = { yes_bid: row.kalshi_yes_bid ?? null, yes_ask: row.kalshi_yes_ask ?? null, mid: row.kalshi_mid ?? null };
-    const P = { yes_bid: row.polymarket_yes_bid ?? null, yes_ask: row.polymarket_yes_ask ?? null, mid: row.polymarket_mid ?? null };
+    const K = {
+      yes_bid: row.kalshi_yes_bid ?? null,
+      yes_ask: row.kalshi_yes_ask ?? null,
+      no_ask: row.kalshi_no_ask ?? (row.kalshi_yes_bid == null ? null : 1 - row.kalshi_yes_bid),
+      mid: row.kalshi_mid ?? null,
+    };
+    const P = {
+      yes_bid: row.polymarket_yes_bid ?? null,
+      yes_ask: row.polymarket_yes_ask ?? null,
+      no_ask: row.polymarket_no_ask ?? (row.polymarket_yes_bid == null ? null : 1 - row.polymarket_yes_bid),
+      mid: row.polymarket_mid ?? null,
+    };
     let score = null;
-    if (K.yes_ask != null && K.yes_bid != null && P.yes_ask != null && P.yes_bid != null) {
-      score = scoreBidAsk({ K, P });
+    if (K.yes_ask != null && K.no_ask != null && P.yes_ask != null && P.no_ask != null) {
+      score = scoreBidAsk({ K, P, category: row.category || 'other' });
     } else if (K.mid != null && P.mid != null) {
       score = scoreMidOnly({ K, P, threshold: 0.01 });
     }
@@ -196,15 +206,19 @@ function normalizeAndScoreRows(rawRows, src) {
       outcome_label: row.outcome_label || 'YES',
       kalshi_yes_ask: K.yes_ask,
       kalshi_yes_bid: K.yes_bid,
+      kalshi_no_ask: K.no_ask,
       kalshi_mid: K.mid,
       polymarket_yes_ask: P.yes_ask,
       polymarket_yes_bid: P.yes_bid,
+      polymarket_no_ask: P.no_ask,
       polymarket_mid: P.mid,
       arb_mode: score.arb_mode,
       buy_yes_venue: score.buy_yes_venue,
       buy_no_venue: score.buy_no_venue,
       gross_edge_cents: score.gross_edge_cents,
       kalshi_fee_cents: score.kalshi_fee_cents,
+      polymarket_fee_cents: score.polymarket_fee_cents ?? null,
+      fee_cents: score.fee_cents ?? score.kalshi_fee_cents ?? null,
       net_edge_cents: score.net_edge_cents,
       confidence: score.confidence,
       fetched_at,

@@ -47,20 +47,20 @@ test('missing resolution details needs review', () => {
   assert.equal(verdict.confidence, 'medium');
 });
 
-test('stale prices are invalid at UI/action layer', () => {
-  const row = { confidence: 'high', arb_mode: 'bid-ask', net_edge_cents: 1, kalshi_yes_ask: 0.2 };
+test('missing executable asks are invalid at UI/action layer', () => {
+  const row = { confidence: 'high', arb_mode: 'ask-ask', net_edge_cents: 1, kalshi_yes_ask: 0.2 };
   assert.equal(isActionableMatch(row, { match_confidence: 'high', match_verdict: { safe_to_compare: true } }), false);
 });
 
 test('low liquidity remains a warning rather than guaranteed status', () => {
   const row = {
     confidence: 'high',
-    arb_mode: 'bid-ask',
+    arb_mode: 'ask-ask',
     net_edge_cents: 1,
     kalshi_yes_ask: 0.2,
-    kalshi_yes_bid: 0.19,
+    kalshi_no_ask: 0.81,
     polymarket_yes_ask: 0.25,
-    polymarket_yes_bid: 0.24,
+    polymarket_no_ask: 0.76,
     liquidity_ok: false,
   };
   assert.equal(isActionableMatch(row, { match_confidence: 'high', match_verdict: { safe_to_compare: true } }), false);
@@ -69,12 +69,12 @@ test('low liquidity remains a warning rather than guaranteed status', () => {
 test('fees turning profit negative are invalid', () => {
   const row = {
     confidence: 'high',
-    arb_mode: 'bid-ask',
+    arb_mode: 'ask-ask',
     net_edge_cents: -0.2,
     kalshi_yes_ask: 0.2,
-    kalshi_yes_bid: 0.19,
+    kalshi_no_ask: 0.81,
     polymarket_yes_ask: 0.25,
-    polymarket_yes_bid: 0.24,
+    polymarket_no_ask: 0.76,
   };
   assert.equal(isActionableMatch(row, { match_confidence: 'high', match_verdict: { safe_to_compare: true } }), false);
 });
